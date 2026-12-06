@@ -1,0 +1,116 @@
+import { DynamicBorder, getSettingsListTheme, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { Container, type SettingItem, SettingsList, Text } from "@earendil-works/pi-tui";
+import { type Config, DEFAULTS, formatTokens, loadConfig, modelKey, parseTokens, saveConfig } from "./config.ts";
+
+/** Model names and config values are shown in dialogs; drop terminal control characters, keep tabs and newlines. */
+export const visible = (text: string) => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
+
+const NONE = "none";
+const LIFETIMES: Record<string, number | undefined> = { auto: undefined, "5 minutes": 300, "1 hour": 3600 };
+const lifetimeLabel = (seconds: number | undefined) =>
+	Object.keys(LIFETIMES).find((label) => LIFETIMES[label] === seconds) ?? `${seconds} seconds`;
+
+/**
+ * A bordered settings list, as in Pi's own /settings. `onChange` gets every activated row; `done(id)` closes the list
+ * and resolves with that id, Escape resolves with undefined.
+ */
+function showList(
+	ctx: ExtensionCommandContext,
+	title: string,
+	items: SettingItem[],
+	selected: string | undefined,
+	onChange: (id: string, value: string, done: (id: string) => void) => void,
+	search = false,
+): Promise<string | undefined> {
+	return ctx.ui.custom<string | undefined>((tui, theme, _keybindings, done) => {
+		const list = new SettingsList(items, Math.min(items.length, 10), getSettingsListTheme(),
+			(id, value) => onChange(id, value, done), () => done(undefined), { enableSearch: search });
+		if (selected !== undefined) list.selectItem(selected);
+		const container = new Container();
+		container.addChild(new DynamicBorder());
+		container.addChild(new Text(theme.bold(theme.fg("accent", title)), 2, 0));
+		container.addChild(list);
+		container.addChild(new DynamicBorder());
+		return Object.assign(container, {
+			capturesViewportInput: true,
+			handleInput(data: string) { list.handleInput(data); tui.requestRender(); },
+		});
+	});
+}
+
+/** The models the built-in picker offers, plus configured ones that are no longer available so they can be removed. */
+function modelKeys(ctx: ExtensionCommandContext, config: Config): string[] {
+	const models = ctx.scopedModels.length ? ctx.scopedModels.map((scoped) => scoped.model) : ctx.modelRegistry.getAvailable();
+	return [...new Set([...models.map(modelKey), ...config.models, ...(config.fallback ? [config.fallback] : [])])].sort();
+}
+
+export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): Promise<void> {
+	let config: Config;
+	try {
+		config = await loadConfig(agentDir);
+	} catch (error) {
+		const reset = await ctx.ui.confirm("pi-cache-guard", visible(`${error instanceof Error ? error.message : String(error)}\nReplace it with the defaults?`));
+		if (!reset) return;
+		config = { ...DEFAULTS };
+		await saveConfig(agentDir, config);
+	}
+	// Rows change the config in place; saves run in order and the first failure ends the menu.
+	let saving = Promise.resolve();
+	const save = () => { saving = saving.then(() => saveConfig(agentDir, config)); };
+	const current = ctx.model ? modelKey(ctx.model) : undefined;
+	const marked = (key: string) => visible(key === current ? `${key} (current)` : key);
+	const action = (id: string, label: string, value: string, description?: string): SettingItem =>
+		({ id, label, currentValue: visible(value), values: [visible(value)], description });
+
+	let selected = "enabled";
+	for (;;) {
+		// A lifetime set by hand in the file stays in the cycle until the menu is redrawn.
+		const lifetime = config.cacheLifetimeSeconds;
+		const choice = await showList(ctx, "Cache guard", [
+			{ id: "enabled", label: "Guard", currentValue: config.enabled ? "on" : "off", values: ["on", "off"],
+				description: "Ask before a request on a guarded model is likely to miss the prompt cache." },
+			action("models", "Guarded models", config.models.length ? config.models.join(", ") : NONE,
+				"Models to ask about. Other models are never interrupted."),
+			action("threshold", "Context threshold", `${formatTokens(config.thresholdTokens)} tokens`,
+				"Ask only when the context is at least this large."),
+			action("fallback", "Fallback model", config.fallback ?? NONE,
+				"Offered in the dialog as a model to switch to before sending."),
+			{ id: "lifetime", label: "Cache lifetime", currentValue: lifetimeLabel(lifetime),
+				values: [...new Set([lifetimeLabel(lifetime), ...Object.keys(LIFETIMES)])],
+				description: "Idle time after which the cache counts as lost. auto: the lifetime Pi knows for the model, else 5 minutes." },
+		], selected, (id, value, done) => {
+			if (id === "enabled") config.enabled = value === "on";
+			else if (id === "lifetime") config.cacheLifetimeSeconds = value in LIFETIMES ? LIFETIMES[value] : lifetime;
+			else return done(id);
+			save();
+		});
+		await saving;
+		if (choice === undefined) return;
+		selected = choice;
+		const keys = modelKeys(ctx, config);
+		if (choice === "models") {
+			await showList(ctx, "Guarded models", keys.map((key) => ({
+				id: key, label: marked(key), currentValue: config.models.includes(key) ? "guarded" : "off", values: ["guarded", "off"],
+			})), keys.find((key) => config.models.includes(key)) ?? current, (id, value) => {
+				config.models = keys.filter((key) => key === id ? value === "guarded" : config.models.includes(key));
+				save();
+			}, true);
+		} else if (choice === "fallback") {
+			const picked = await showList(ctx, "Fallback model", [NONE, ...keys].map((key) =>
+				action(key, key === NONE ? "None" : marked(key), key === (config.fallback ?? NONE) ? "selected" : "")),
+			config.fallback ?? NONE, (id, _value, done) => done(id), true);
+			if (picked !== undefined) {
+				config.fallback = picked === NONE ? undefined : picked;
+				save();
+			}
+		} else {
+			const input = await ctx.ui.input("Context threshold in tokens, e.g. 100k", formatTokens(config.thresholdTokens));
+			const tokens = input?.trim() ? parseTokens(input) : undefined;
+			if (tokens) {
+				config.thresholdTokens = tokens;
+				save();
+			} else if (input?.trim()) ctx.ui.notify("Enter a token count such as 100000 or 100k", "error");
+		}
+		await saving;
+	}
+}

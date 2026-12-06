@@ -1,0 +1,113 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const guarded = { provider: "anthropic", id: "claude-fable-5-2" };
+const fallback = { provider: "anthropic", id: "claude-opus-5-5" };
+
+test("manifest loads through Pi and the input gate asks before a predicted cache miss", async (t) => {
+	const home = mkdtempSync(join(tmpdir(), "pi-cache-guard-load-"));
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = home;
+	t.after(() => {
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+		rmSync(home, { recursive: true, force: true });
+	});
+	const configure = (config: unknown) =>
+		writeFileSync(join(home, "pi-cache-guard.json"), typeof config === "string" ? config : JSON.stringify(config));
+
+	const { loadExtensions } = await import(new URL("./core/extensions/loader.js", import.meta.resolve("@earendil-works/pi-coding-agent")).href);
+	const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+	const result = await loadExtensions(manifest.pi.extensions.map((path: string) => join(root, path)), home);
+	assert.deepEqual(result.errors, []);
+	assert.equal(result.extensions.length, 1);
+	const extension = result.extensions[0];
+	assert.equal(extension.tools.size, 0);
+	assert.deepEqual([...extension.commands.keys()], ["pi-cache-guard"]);
+
+	// The loader's API stub cannot switch models; record the calls instead.
+	const switched: unknown[] = [];
+	let canSwitch = true;
+	result.runtime.setModel = async (model: unknown) => { switched.push(model); return canSwitch; };
+
+	const input = extension.handlers.get("input")[0];
+	const dialogs: { title: string; options: string[] }[] = [];
+	const notices: string[] = [];
+	let editor: string | undefined;
+	const send = async (pick: (options: string[]) => string | undefined, overrides: Record<string, unknown> = {}, event: Record<string, unknown> = {}) => {
+		editor = undefined;
+		const outcome = await input({ type: "input", text: "continue", source: "interactive", ...event }, {
+			hasUI: true,
+			model: guarded,
+			getContextUsage: () => ({ tokens: 143_000, contextWindow: 1_000_000, percent: 14.3 }),
+			// Twelve minutes idle against the five-minute default lifetime.
+			sessionManager: { getBranch: () => [{ type: "message", message: { role: "assistant", provider: guarded.provider, model: guarded.id, timestamp: Date.now() - 12 * 60_000, stopReason: "stop" } }] },
+			modelRegistry: { find: (provider: string, id: string) => provider === fallback.provider && id === fallback.id ? fallback : undefined },
+			ui: {
+				select: async (title: string, options: string[]) => { dialogs.push({ title, options }); return pick(options); },
+				notify: (text: string) => notices.push(text),
+				setEditorText: (text: string) => { editor = text; },
+			},
+			...overrides,
+		});
+		return outcome?.action ?? "continue";
+	};
+	const never = () => assert.fail("no dialog expected");
+
+	// Nothing is guarded until models are chosen.
+	assert.equal(await send(never), "continue");
+
+	configure({ models: ["anthropic/claude-fable-5-2"], fallback: "anthropic/claude-opus-5-5" });
+	assert.equal(await send((options) => options[0]), "continue");
+	assert.match(dialogs[0].title, /likely to miss the prompt cache\nanthropic\/claude-fable-5-2 · 143k tokens of context · idle for 12m, cache lifetime 5m/);
+	assert.deepEqual(dialogs[0].options, ["Send anyway", "Switch to anthropic/claude-opus-5-5 and send", "Cancel"]);
+	assert.deepEqual([switched, editor], [[], undefined]);
+
+	assert.equal(await send((options) => options[1]), "continue");
+	assert.deepEqual([switched, editor], [[fallback], undefined]);
+
+	// Cancel and Escape return the prompt to the editor.
+	assert.equal(await send((options) => options[2]), "handled");
+	assert.equal(editor, "continue");
+	assert.equal(await send(() => undefined), "handled");
+	assert.equal(editor, "continue");
+
+	// A fallback that cannot be selected must not send the prompt on the guarded model.
+	canSwitch = false;
+	assert.equal(await send((options) => options[1]), "handled");
+	assert.equal(editor, "continue");
+	assert.match(notices.pop()!, /cannot switch to anthropic\/claude-opus-5-5; prompt not sent/);
+	assert.equal(notices.length, 0);
+
+	// No dialog: small context, unknown context, another model, a warm cache, no UI, queued and extension prompts.
+	assert.equal(await send(never, { getContextUsage: () => ({ tokens: 99_999 }) }), "continue");
+	assert.equal(await send(never, { getContextUsage: () => ({ tokens: null }) }), "continue");
+	assert.equal(await send(never, { model: fallback }), "continue");
+	assert.equal(await send(never, { sessionManager: { getBranch: () => [{ type: "message", message: { role: "assistant", provider: guarded.provider, model: guarded.id, timestamp: Date.now() - 60_000 } }] } }), "continue");
+	assert.equal(await send(never, { hasUI: false }), "continue");
+	assert.equal(await send(never, {}, { streamingBehavior: "followUp" }), "continue");
+	assert.equal(await send(never, {}, { source: "extension" }), "continue");
+
+	// Settings: a longer lifetime, a higher threshold, the guard switched off, no fallback.
+	configure({ models: ["anthropic/claude-fable-5-2"], cacheLifetimeSeconds: 3600 });
+	assert.equal(await send(never), "continue");
+	configure({ models: ["anthropic/claude-fable-5-2"], thresholdTokens: 200_000 });
+	assert.equal(await send(never), "continue");
+	configure({ models: ["anthropic/claude-fable-5-2"], enabled: false });
+	assert.equal(await send(never), "continue");
+	configure({ models: ["anthropic/claude-fable-5-2"] });
+	assert.equal(await send((options) => options[1]), "handled");
+	assert.deepEqual(dialogs.at(-1)!.options, ["Send anyway", "Cancel"]);
+
+	// A broken config warns once and never blocks a prompt.
+	configure("not json");
+	assert.equal(await send(never), "continue");
+	assert.equal(await send(never), "continue");
+	assert.equal(notices.length, 1);
+	assert.match(notices[0], /Invalid config.*cache guard is off/);
+});
