@@ -44,7 +44,9 @@ test("a model switch, compaction or context edit since the last response is a mi
 	assert.equal(predict(user, reply(1, { provider: "openai", model: "gpt-5" })), "the last response came from openai/gpt-5");
 	assert.equal(predict(user, reply(1, { provider: "bridge" })), "the last response came from bridge/claude-fable-5-2");
 	const select = (provider: string, modelId: string): BranchEntry => ({ type: "model_change", provider, modelId });
-	assert.equal(predict(select("openai", "gpt-5"), user, reply(1), select(model.provider, model.id)), "the last response came from openai/gpt-5");
+	assert.equal(predict(select("openai", "gpt-5"), user, reply(1, { provider: "openai", model: "gpt-5" }), select(model.provider, model.id)), "the last response came from openai/gpt-5");
+	// Pi does not record a model given when resuming; the response itself shows it.
+	assert.equal(predict(select("openai", "gpt-5"), user, reply(1)), undefined);
 	// A virtual model stays selected while other models answer; switching away and back sends nothing.
 	const virtual = { provider: "router", id: "auto" };
 	assert.equal(predictMiss([select("router", "auto"), user, reply(1)], virtual, 5 * MINUTE, NOW), undefined);

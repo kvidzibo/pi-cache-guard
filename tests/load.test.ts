@@ -111,4 +111,27 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	assert.equal(await send(never), "continue");
 	assert.equal(notices.length, 1);
 	assert.match(notices[0], /Invalid config.*cache guard is off/);
+
+	// The menu saves each change to the file as it is now, and leaves a file alone that became invalid meanwhile.
+	const { initTheme } = await import("@earendil-works/pi-coding-agent");
+	initTheme();
+	const menu = (keys: (() => void)[]) => extension.commands.get("pi-cache-guard").handler("", {
+		mode: "tui", hasUI: true, model: guarded, modelRegistry: { getAvailable: () => [guarded, fallback] },
+		ui: {
+			notify: (text: string) => notices.push(text),
+			custom: (factory: Function) => new Promise((done) => {
+				const list = factory({ requestRender() {} }, { bold: (text: string) => text, fg: (_color: string, text: string) => text }, {}, done);
+				keys.shift()!();
+				list.handleInput("\r");
+				list.handleInput("\x1b");
+			}),
+		},
+	});
+	const saved = () => readFileSync(join(home, "pi-cache-guard.json"), "utf8");
+	configure({ models: ["anthropic/claude-fable-5-2"] });
+	await menu([() => configure({ models: ["anthropic/claude-opus-5-5"], thresholdTokens: 50_000 })]);
+	assert.deepEqual(JSON.parse(saved()), { enabled: false, models: ["anthropic/claude-opus-5-5"], thresholdTokens: 50_000 });
+	await menu([() => configure("edited by hand, not json")]);
+	assert.equal(saved(), "edited by hand, not json");
+	assert.match(notices.at(-1)!, /not saved: Invalid config/);
 });

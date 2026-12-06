@@ -36,10 +36,12 @@ export function predictMiss(
 		const message = entry.type === "message" ? entry.message : undefined;
 		// A failed request may never have reached the cache; rely on the last one that completed.
 		if (message?.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted") continue;
-		// Compare selections, not the model that answered: a virtual model is answered by another one every time.
+		// The current model must be the one that answered or the one selected then: a virtual model stays selected
+		// while another model answers, and Pi does not record every selection, such as a model given on resume.
+		const answered = `${message.provider}/${message.model}`;
 		const selection = branch.slice(0, index).findLast((earlier) => earlier.type === "model_change");
-		const selected = selection ? `${selection.provider}/${selection.modelId}` : `${message.provider}/${message.model}`;
-		if (selected !== `${model.provider}/${model.id}`) return `the last response came from ${selected}`;
+		const current = `${model.provider}/${model.id}`;
+		if (current !== answered && current !== `${selection?.provider}/${selection?.modelId}`) return `the last response came from ${answered}`;
 		// A server-side fallback that Pi knows as a separate model answered instead.
 		const fallback = model.compat?.allowedFallbackModels?.find((allowed) => allowed.model === message.responseModel);
 		if (fallback) return `the last response came from the fallback ${fallback.provider}/${fallback.model}`;

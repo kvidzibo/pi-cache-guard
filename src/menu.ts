@@ -1,5 +1,5 @@
 import { DynamicBorder, getSettingsListTheme, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { Container, type SettingItem, SettingsList, Text, truncateToWidth } from "@earendil-works/pi-tui";
+import { Container, type SettingItem, SettingsList, Text } from "@earendil-works/pi-tui";
 import { type Config, DEFAULTS, formatTokens, loadConfig, modelKey, parseTokens, saveConfig } from "./config.ts";
 
 /** Model names and config values are shown in dialogs; drop terminal control characters, keep tabs and newlines. */
@@ -23,10 +23,7 @@ function showList(
 	search = false,
 ): Promise<string | undefined> {
 	return ctx.ui.custom<string | undefined>((tui, theme, _keybindings, done) => {
-		// A long model ID would push the value off the row; the selected row shows the full label below the list.
-		const width = Math.max(12, Math.min(46, tui.terminal.columns - 14));
-		const rows = items.map((item) => ({ ...item, label: truncateToWidth(item.label, width), description: item.description ?? item.label }));
-		const list = new SettingsList(rows, Math.min(items.length, 10), getSettingsListTheme(),
+		const list = new SettingsList(items, Math.min(items.length, 10), getSettingsListTheme(),
 			(id, value) => onChange(id, value, done), () => done(undefined), { enableSearch: search });
 		if (selected !== undefined) list.selectItem(selected);
 		const container = new Container();
@@ -99,15 +96,21 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 		selected = choice;
 		if (choice === "models") {
 			const keys = modelKeys(ctx, config.models);
-			await showList(ctx, "Guarded models", keys.map((key) => ({
-				id: key, label: marked(key), currentValue: config.models.includes(key) ? "guarded" : "off", values: ["guarded", "off"],
-			})), keys.find((key) => config.models.includes(key)) ?? current, (id, value) => {
+			// A long model ID pushes the value off the row, so the label carries the state too; the list keeps the item
+			// objects, which lets a toggle update its label.
+			const label = (key: string) => `${config.models.includes(key) ? "[x]" : "[ ]"} ${marked(key)}`;
+			const items = keys.map((key): SettingItem => ({
+				id: key, label: label(key), currentValue: config.models.includes(key) ? "guarded" : "off", values: ["guarded", "off"],
+				description: marked(key),
+			}));
+			await showList(ctx, "Guarded models", items, keys.find((key) => config.models.includes(key)) ?? current, (id, value) => {
 				change((config) => { config.models = [...config.models.filter((key) => key !== id), ...(value === "guarded" ? [id] : [])].sort(); });
+				items.find((item) => item.id === id)!.label = label(id);
 			}, true);
 		} else if (choice === "fallback") {
 			const keys = modelKeys(ctx, config.fallback ? [config.fallback] : []);
 			const picked = await showList(ctx, "Fallback model", [NONE, ...keys].map((key) =>
-				action(key, key === NONE ? "None" : marked(key), key === (config.fallback ?? NONE) ? "selected" : "")),
+				action(key, key === NONE ? "None" : marked(key), key === (config.fallback ?? NONE) ? "selected" : "", key === NONE ? undefined : marked(key))),
 			config.fallback ?? NONE, (id, _value, done) => done(id), true);
 			if (picked !== undefined) change((config) => { config.fallback = picked === NONE ? undefined : picked; });
 		} else {
