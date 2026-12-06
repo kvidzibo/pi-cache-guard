@@ -2,8 +2,10 @@
 export interface BranchEntry {
 	type: string;
 	timestamp?: string;
-	/** Usage entries: Pi records each cache refresh as `cache_warm`. */
+	/** Usage entries: Pi records each cache refresh as `cache_warm`, with the model it refreshed. */
 	kind?: string;
+	provider?: string;
+	model?: string;
 	message?: { role?: string; provider?: string; model?: string; timestamp?: number; stopReason?: string };
 }
 
@@ -24,16 +26,11 @@ export function predictMiss(
 	ttlMs: number,
 	now: number,
 ): string | undefined {
-	let warmedAt = 0;
 	for (let index = branch.length - 1; index >= 0; index--) {
 		const entry = branch[index];
 		// Both rewrite the prefix that the last request cached.
 		if (entry.type === "compaction") return "the conversation was compacted";
 		if (entry.type === "context_edit") return "earlier context was edited";
-		if (entry.type === "usage" && entry.kind === "cache_warm") {
-			warmedAt = Math.max(warmedAt, Date.parse(entry.timestamp ?? "") || 0);
-			continue;
-		}
 		const message = entry.type === "message" ? entry.message : undefined;
 		// A failed request may never have reached the cache; rely on the last one that completed.
 		if (message?.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted") continue;
@@ -41,9 +38,13 @@ export function predictMiss(
 			return `the last response came from ${message.provider}/${message.model}`;
 		}
 		// After /tree this is the last response on the new branch, whose cache entry was last used then.
-		const idle = now - Math.max(message.timestamp ?? 0, warmedAt);
+		// Pi can refresh the cache while that response still streams, which puts the refresh before it in the branch.
+		const used = branch.reduce((latest, other) =>
+			other.type === "usage" && other.kind === "cache_warm" && other.provider === model.provider && other.model === model.id
+				? Math.max(latest, Date.parse(other.timestamp ?? "") || 0) : latest, message.timestamp ?? 0);
+		const idle = now - used;
 		return idle > ttlMs ? `idle for ${formatDuration(idle)}, cache lifetime ${formatDuration(ttlMs)}` : undefined;
 	}
-	// No completed request on this branch: nothing is cached, and there is no usage to measure the context by.
-	return undefined;
+	// Nothing is cached yet; the caller asks only when the context is already large.
+	return "no completed response on this branch";
 }

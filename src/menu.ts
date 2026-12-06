@@ -38,10 +38,10 @@ function showList(
 	});
 }
 
-/** The models the built-in picker offers, plus configured ones that are no longer available so they can be removed. */
-function modelKeys(ctx: ExtensionCommandContext, config: Config): string[] {
+/** The models the built-in picker offers, plus `chosen` ones that are no longer available so they can be removed. */
+function modelKeys(ctx: ExtensionCommandContext, chosen: string[]): string[] {
 	const models = ctx.scopedModels.length ? ctx.scopedModels.map((scoped) => scoped.model) : ctx.modelRegistry.getAvailable();
-	return [...new Set([...models.map(modelKey), ...config.models, ...(config.fallback ? [config.fallback] : [])])].sort();
+	return [...new Set([...models.map(modelKey), ...chosen])].sort();
 }
 
 export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): Promise<void> {
@@ -54,9 +54,18 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 		config = { ...DEFAULTS };
 		await saveConfig(agentDir, config);
 	}
-	// Rows change the config in place; saves run in order and the first failure ends the menu.
+	// Each change is applied to the file as it is now, so a menu open in another session keeps its changes. Saves run
+	// in order and report their own failures: nothing awaits them while a list is open.
 	let saving = Promise.resolve();
-	const save = () => { saving = saving.then(() => saveConfig(agentDir, config)); };
+	const change = (apply: (config: Config) => void) => {
+		apply(config);
+		saving = saving.then(async () => {
+			const latest = await loadConfig(agentDir).catch(() => config);
+			apply(latest);
+			await saveConfig(agentDir, latest);
+			config = latest;
+		}).catch((error) => ctx.ui.notify(visible(`pi-cache-guard: not saved: ${error instanceof Error ? error.message : String(error)}`), "error"));
+	};
 	const current = ctx.model ? modelKey(ctx.model) : undefined;
 	const marked = (key: string) => visible(key === current ? `${key} (current)` : key);
 	const action = (id: string, label: string, value: string, description?: string): SettingItem =>
@@ -79,37 +88,31 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 				values: [...new Set([lifetimeLabel(lifetime), ...Object.keys(LIFETIMES)])],
 				description: "Idle time after which the cache counts as lost. auto: the lifetime Pi knows for the model, else 5 minutes." },
 		], selected, (id, value, done) => {
-			if (id === "enabled") config.enabled = value === "on";
-			else if (id === "lifetime") config.cacheLifetimeSeconds = value in LIFETIMES ? LIFETIMES[value] : lifetime;
-			else return done(id);
-			save();
+			if (id === "enabled") change((config) => { config.enabled = value === "on"; });
+			else if (id === "lifetime") change((config) => { config.cacheLifetimeSeconds = value in LIFETIMES ? LIFETIMES[value] : lifetime; });
+			else done(id);
 		});
 		await saving;
 		if (choice === undefined) return;
 		selected = choice;
-		const keys = modelKeys(ctx, config);
 		if (choice === "models") {
+			const keys = modelKeys(ctx, config.models);
 			await showList(ctx, "Guarded models", keys.map((key) => ({
 				id: key, label: marked(key), currentValue: config.models.includes(key) ? "guarded" : "off", values: ["guarded", "off"],
 			})), keys.find((key) => config.models.includes(key)) ?? current, (id, value) => {
-				config.models = keys.filter((key) => key === id ? value === "guarded" : config.models.includes(key));
-				save();
+				change((config) => { config.models = [...config.models.filter((key) => key !== id), ...(value === "guarded" ? [id] : [])].sort(); });
 			}, true);
 		} else if (choice === "fallback") {
+			const keys = modelKeys(ctx, config.fallback ? [config.fallback] : []);
 			const picked = await showList(ctx, "Fallback model", [NONE, ...keys].map((key) =>
 				action(key, key === NONE ? "None" : marked(key), key === (config.fallback ?? NONE) ? "selected" : "")),
 			config.fallback ?? NONE, (id, _value, done) => done(id), true);
-			if (picked !== undefined) {
-				config.fallback = picked === NONE ? undefined : picked;
-				save();
-			}
+			if (picked !== undefined) change((config) => { config.fallback = picked === NONE ? undefined : picked; });
 		} else {
 			const input = await ctx.ui.input("Context threshold in tokens, e.g. 100k", formatTokens(config.thresholdTokens));
 			const tokens = input?.trim() ? parseTokens(input) : undefined;
-			if (tokens) {
-				config.thresholdTokens = tokens;
-				save();
-			} else if (input?.trim()) ctx.ui.notify("Enter a token count such as 100000 or 100k", "error");
+			if (tokens) change((config) => { config.thresholdTokens = tokens; });
+			else if (input?.trim()) ctx.ui.notify("Enter a token count such as 100000 or 100k", "error");
 		}
 		await saving;
 	}

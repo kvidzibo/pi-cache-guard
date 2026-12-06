@@ -14,9 +14,9 @@ export default function (pi: ExtensionAPI) {
 	let reported: string | undefined;
 
 	pi.on("input", async (event, ctx) => {
-		// Extension messages cannot be handed back to the user, and a prompt queued into a running agent follows a request
-		// that has just used the cache.
-		if (event.source === "extension" || event.streamingBehavior || !ctx.hasUI || !ctx.model) return;
+		// Extension messages cannot be handed back to the user, and a prompt that arrives while the agent runs follows a
+		// request that has just used the cache.
+		if (event.source === "extension" || !ctx.isIdle() || !ctx.hasUI || !ctx.model) return;
 		let config;
 		try {
 			config = await loadConfig(getAgentDir());

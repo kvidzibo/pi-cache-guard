@@ -10,21 +10,27 @@ const user: BranchEntry = { type: "message", message: { role: "user" } };
 const reply = (minutesAgo: number, extra = {}): BranchEntry =>
 	({ type: "message", message: { role: "assistant", ...model, model: model.id, timestamp: NOW - minutesAgo * MINUTE, stopReason: "stop", ...extra } });
 const warm = (minutesAgo: number): BranchEntry =>
-	({ type: "usage", kind: "cache_warm", timestamp: new Date(NOW - minutesAgo * MINUTE).toISOString() });
+	({ type: "usage", kind: "cache_warm", provider: model.provider, model: model.id, timestamp: new Date(NOW - minutesAgo * MINUTE).toISOString() });
 const predict = (...branch: BranchEntry[]) => predictMiss(branch, model, 5 * MINUTE, NOW);
 
 test("a recent response on the same model is a cache hit", () => {
 	assert.equal(predict(user, reply(4)), undefined);
-	assert.equal(predict(), undefined);
-	assert.equal(predict(user), undefined);
+});
+
+test("a branch without a completed response has nothing cached", () => {
+	assert.equal(predict(user), "no completed response on this branch");
+	assert.equal(predict(user, reply(1, { stopReason: "error" })), "no completed response on this branch");
 });
 
 test("idle time beyond the cache lifetime is a miss unless Pi kept the cache warm", () => {
 	assert.equal(predict(user, reply(12)), "idle for 12m, cache lifetime 5m");
 	assert.equal(predict(user, reply(12), warm(8), warm(4)), undefined);
 	assert.equal(predict(user, reply(90), warm(70)), "idle for 1h 10m, cache lifetime 5m");
-	// Other usage entries, such as compaction costs, do not touch the cache.
+	// A refresh sent while the response streamed is recorded before it.
+	assert.equal(predict(user, warm(4), reply(8)), undefined);
+	// Other usage entries and refreshes for another model do not touch this cache.
 	assert.equal(predict(user, reply(12), { ...warm(1), kind: "other" }), "idle for 12m, cache lifetime 5m");
+	assert.equal(predict(user, reply(12), { ...warm(1), model: "other" }), "idle for 12m, cache lifetime 5m");
 });
 
 test("a failed request does not count as a cache write", () => {
@@ -43,7 +49,7 @@ test("a model switch, compaction or context edit since the last response is a mi
 
 test("token counts and config", () => {
 	assert.deepEqual(["100k", "100000", "1.5m", " 100,000 ", "250 K"].map(parseTokens), [100_000, 100_000, 1_500_000, 100_000, 250_000]);
-	assert.deepEqual(["", "0", "k", "-5", "1e5", "ten"].map(parseTokens), Array(6).fill(undefined));
+	assert.deepEqual(["", "0", "k", "-5", "1e5", "ten", "9".repeat(309)].map(parseTokens), Array(7).fill(undefined));
 	assert.deepEqual([999, 100_000, 150_500, 1_500_000].map(formatTokens), ["999", "100k", "150.5k", "1.5m"]);
 	assert.deepEqual(parseConfig({}), { enabled: true, models: [], thresholdTokens: 100_000, fallback: undefined, cacheLifetimeSeconds: undefined });
 	assert.deepEqual(parseConfig({ models: ["a/b", "a/b", "openrouter/x/y"] })?.models, ["a/b", "openrouter/x/y"]);

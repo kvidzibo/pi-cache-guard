@@ -43,6 +43,7 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 		editor = undefined;
 		const outcome = await input({ type: "input", text: "continue", source: "interactive", ...event }, {
 			hasUI: true,
+			isIdle: () => true,
 			model: guarded,
 			getContextUsage: () => ({ tokens: 143_000, contextWindow: 1_000_000, percent: 14.3 }),
 			// Twelve minutes idle against the five-minute default lifetime.
@@ -84,13 +85,13 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	assert.match(notices.pop()!, /cannot switch to anthropic\/claude-opus-5-5; prompt not sent/);
 	assert.equal(notices.length, 0);
 
-	// No dialog: small context, unknown context, another model, a warm cache, no UI, queued and extension prompts.
+	// No dialog: small context, unknown context, another model, a warm cache, no UI, a running agent, extension prompts.
 	assert.equal(await send(never, { getContextUsage: () => ({ tokens: 99_999 }) }), "continue");
 	assert.equal(await send(never, { getContextUsage: () => ({ tokens: null }) }), "continue");
 	assert.equal(await send(never, { model: fallback }), "continue");
 	assert.equal(await send(never, { sessionManager: { getBranch: () => [{ type: "message", message: { role: "assistant", provider: guarded.provider, model: guarded.id, timestamp: Date.now() - 60_000 } }] } }), "continue");
 	assert.equal(await send(never, { hasUI: false }), "continue");
-	assert.equal(await send(never, {}, { streamingBehavior: "followUp" }), "continue");
+	assert.equal(await send(never, { isIdle: () => false }), "continue");
 	assert.equal(await send(never, {}, { source: "extension" }), "continue");
 
 	// Settings: a longer lifetime, a higher threshold, the guard switched off, no fallback.

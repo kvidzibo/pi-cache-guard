@@ -72,8 +72,9 @@ Only when all of these hold for a prompt you send while Pi is idle:
   - more time passed than the cache lifetime, counting Pi's own
     [cache warming](https://docs.pi.dev/latest/settings) as use,
   - the model changed,
-  - the conversation was compacted, or
-  - earlier context was edited.
+  - the conversation was compacted,
+  - earlier context was edited, or
+  - there is no completed response at all.
 
 "Switch to … and send" changes the session model, exactly like `/model`, and
 sends the prompt. The fallback model starts with a cache miss of its own, at
@@ -86,9 +87,12 @@ images are not restored.
   result only in the response, so expect occasional false alarms and misses
   that were not announced.
 - Not detected: changes to the system prompt, the tool set or the thinking
-  level, and provider-side eviction before the lifetime ends.
-- Not asked about: prompts queued while the agent is running, messages sent by
+  level, a provider answering with a different model than the one requested,
+  and provider-side eviction before the lifetime ends.
+- Not asked about: prompts sent while the agent is running, messages sent by
   other extensions, and print or JSON mode, where there is no dialog.
+- In RPC mode the client must answer Pi's extension UI requests, or a guarded
+  prompt waits for the confirmation indefinitely.
 - After a compaction Pi does not know the context size until the next
   response, so that first request is not asked about.
 

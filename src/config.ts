@@ -66,7 +66,7 @@ export function parseTokens(input: string): number | undefined {
 	const match = /^(\d+(?:\.\d+)?)\s*([km]?)$/i.exec(input.trim().replaceAll(/[,_ ]/g, ""));
 	if (!match) return undefined;
 	const tokens = Math.round(Number(match[1]) * ({ k: 1e3, m: 1e6 }[match[2].toLowerCase()] ?? 1));
-	return tokens > 0 ? tokens : undefined;
+	return tokens > 0 && Number.isSafeInteger(tokens) ? tokens : undefined;
 }
 
 export function formatTokens(tokens: number): string {
