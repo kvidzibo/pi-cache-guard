@@ -87,8 +87,8 @@ images are not restored.
   result only in the response, so expect occasional false alarms and misses
   that were not announced.
 - Not detected: changes to the system prompt, the tool set or the thinking
-  level, a provider answering with a different model than the one requested,
-  and provider-side eviction before the lifetime ends.
+  level, a provider answering with a different model without Pi knowing it
+  as a fallback, and provider-side eviction before the lifetime ends.
 - Not asked about: prompts sent while the agent is running, messages sent by
   other extensions, and print or JSON mode, where there is no dialog.
 - In RPC mode the client must answer Pi's extension UI requests, or a guarded

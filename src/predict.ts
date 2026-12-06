@@ -6,7 +6,9 @@ export interface BranchEntry {
 	kind?: string;
 	provider?: string;
 	model?: string;
-	message?: { role?: string; provider?: string; model?: string; timestamp?: number; stopReason?: string };
+	/** Model changes: the selected model, which a virtual model keeps apart from the one that answers. */
+	modelId?: string;
+	message?: { role?: string; provider?: string; model?: string; responseModel?: string; timestamp?: number; stopReason?: string };
 }
 
 export function formatDuration(ms: number): string {
@@ -22,7 +24,7 @@ export function formatDuration(ms: number): string {
  */
 export function predictMiss(
 	branch: readonly BranchEntry[],
-	model: { provider: string; id: string },
+	model: { provider: string; id: string; compat?: { allowedFallbackModels?: readonly { provider: string; model: string }[] } },
 	ttlMs: number,
 	now: number,
 ): string | undefined {
@@ -34,13 +36,19 @@ export function predictMiss(
 		const message = entry.type === "message" ? entry.message : undefined;
 		// A failed request may never have reached the cache; rely on the last one that completed.
 		if (message?.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted") continue;
-		if (message.provider !== model.provider || message.model !== model.id) {
-			return `the last response came from ${message.provider}/${message.model}`;
-		}
-		// After /tree this is the last response on the new branch, whose cache entry was last used then.
-		// Pi can refresh the cache while that response still streams, which puts the refresh before it in the branch.
+		// Compare selections, not the model that answered: a virtual model is answered by another one every time.
+		const selection = branch.slice(0, index).findLast((earlier) => earlier.type === "model_change");
+		const selected = selection ? `${selection.provider}/${selection.modelId}` : `${message.provider}/${message.model}`;
+		if (selected !== `${model.provider}/${model.id}`) return `the last response came from ${selected}`;
+		// A server-side fallback that Pi knows as a separate model answered instead.
+		const fallback = model.compat?.allowedFallbackModels?.find((allowed) => allowed.model === message.responseModel);
+		if (fallback) return `the last response came from the fallback ${fallback.provider}/${fallback.model}`;
+		// After /tree this is the last response on the new branch, whose cache entry was last used then. Pi can refresh
+		// the cache while that response still streams, which puts the refresh before it in the branch, and records it
+		// under the model name the provider answered with.
 		const used = branch.reduce((latest, other) =>
-			other.type === "usage" && other.kind === "cache_warm" && other.provider === model.provider && other.model === model.id
+			other.type === "usage" && other.kind === "cache_warm" && other.provider === message.provider &&
+				(other.model === message.model || other.model === message.responseModel)
 				? Math.max(latest, Date.parse(other.timestamp ?? "") || 0) : latest, message.timestamp ?? 0);
 		const idle = now - used;
 		return idle > ttlMs ? `idle for ${formatDuration(idle)}, cache lifetime ${formatDuration(ttlMs)}` : undefined;

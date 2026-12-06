@@ -1,5 +1,5 @@
 import { DynamicBorder, getSettingsListTheme, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { Container, type SettingItem, SettingsList, Text } from "@earendil-works/pi-tui";
+import { Container, type SettingItem, SettingsList, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { type Config, DEFAULTS, formatTokens, loadConfig, modelKey, parseTokens, saveConfig } from "./config.ts";
 
 /** Model names and config values are shown in dialogs; drop terminal control characters, keep tabs and newlines. */
@@ -23,7 +23,10 @@ function showList(
 	search = false,
 ): Promise<string | undefined> {
 	return ctx.ui.custom<string | undefined>((tui, theme, _keybindings, done) => {
-		const list = new SettingsList(items, Math.min(items.length, 10), getSettingsListTheme(),
+		// A long model ID would push the value off the row; the selected row shows the full label below the list.
+		const width = Math.max(12, Math.min(46, tui.terminal.columns - 14));
+		const rows = items.map((item) => ({ ...item, label: truncateToWidth(item.label, width), description: item.description ?? item.label }));
+		const list = new SettingsList(rows, Math.min(items.length, 10), getSettingsListTheme(),
 			(id, value) => onChange(id, value, done), () => done(undefined), { enableSearch: search });
 		if (selected !== undefined) list.selectItem(selected);
 		const container = new Container();
@@ -38,11 +41,9 @@ function showList(
 	});
 }
 
-/** The models the built-in picker offers, plus `chosen` ones that are no longer available so they can be removed. */
-function modelKeys(ctx: ExtensionCommandContext, chosen: string[]): string[] {
-	const models = ctx.scopedModels.length ? ctx.scopedModels.map((scoped) => scoped.model) : ctx.modelRegistry.getAvailable();
-	return [...new Set([...models.map(modelKey), ...chosen])].sort();
-}
+/** Every available model, plus `chosen` ones that are no longer available so they can be removed. */
+const modelKeys = (ctx: ExtensionCommandContext, chosen: string[]) =>
+	[...new Set([...ctx.modelRegistry.getAvailable().map(modelKey), ...chosen])].sort();
 
 export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): Promise<void> {
 	let config: Config;
@@ -54,13 +55,14 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 		config = { ...DEFAULTS };
 		await saveConfig(agentDir, config);
 	}
-	// Each change is applied to the file as it is now, so a menu open in another session keeps its changes. Saves run
-	// in order and report their own failures: nothing awaits them while a list is open.
+	// Each change is applied to the file as it is now, so a menu open in another session keeps its changes, and a file
+	// that became invalid meanwhile is not overwritten. Saves run in order and report their own failures: nothing
+	// awaits them while a list is open.
 	let saving = Promise.resolve();
 	const change = (apply: (config: Config) => void) => {
 		apply(config);
 		saving = saving.then(async () => {
-			const latest = await loadConfig(agentDir).catch(() => config);
+			const latest = await loadConfig(agentDir);
 			apply(latest);
 			await saveConfig(agentDir, latest);
 			config = latest;

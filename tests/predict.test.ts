@@ -31,6 +31,8 @@ test("idle time beyond the cache lifetime is a miss unless Pi kept the cache war
 	// Other usage entries and refreshes for another model do not touch this cache.
 	assert.equal(predict(user, reply(12), { ...warm(1), kind: "other" }), "idle for 12m, cache lifetime 5m");
 	assert.equal(predict(user, reply(12), { ...warm(1), model: "other" }), "idle for 12m, cache lifetime 5m");
+	// Pi records a refresh under the name the provider answered with, which can be an alias.
+	assert.equal(predict(user, reply(12, { responseModel: "fable-dated" }), { ...warm(1), model: "fable-dated" }), undefined);
 });
 
 test("a failed request does not count as a cache write", () => {
@@ -41,6 +43,15 @@ test("a failed request does not count as a cache write", () => {
 test("a model switch, compaction or context edit since the last response is a miss", () => {
 	assert.equal(predict(user, reply(1, { provider: "openai", model: "gpt-5" })), "the last response came from openai/gpt-5");
 	assert.equal(predict(user, reply(1, { provider: "bridge" })), "the last response came from bridge/claude-fable-5-2");
+	const select = (provider: string, modelId: string): BranchEntry => ({ type: "model_change", provider, modelId });
+	assert.equal(predict(select("openai", "gpt-5"), user, reply(1), select(model.provider, model.id)), "the last response came from openai/gpt-5");
+	// A virtual model stays selected while other models answer; switching away and back sends nothing.
+	const virtual = { provider: "router", id: "auto" };
+	assert.equal(predictMiss([select("router", "auto"), user, reply(1)], virtual, 5 * MINUTE, NOW), undefined);
+	assert.equal(predict(select(model.provider, model.id), user, reply(1), select("openai", "gpt-5"), select(model.provider, model.id)), undefined);
+	const withFallback = { ...model, compat: { allowedFallbackModels: [{ provider: "anthropic", model: "claude-opus-5" }] } };
+	assert.equal(predictMiss([user, reply(1, { responseModel: "claude-opus-5" })], withFallback, 5 * MINUTE, NOW),
+		"the last response came from the fallback anthropic/claude-opus-5");
 	assert.equal(predict(user, reply(1), { type: "compaction" }, user), "the conversation was compacted");
 	assert.equal(predict(user, reply(1), { type: "context_edit" }), "earlier context was edited");
 	// Older ones are already part of the cached prefix.

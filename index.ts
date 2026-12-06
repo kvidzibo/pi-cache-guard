@@ -46,7 +46,8 @@ export default function (pi: ExtensionAPI) {
 			{ blockedKind: "permission" },
 		);
 		if (choice === SEND) return;
-		if (fallback && choice === switchTo) {
+		// Another prompt may have started a run while this dialog was open; do not change its model.
+		if (fallback && choice === switchTo && ctx.isIdle()) {
 			const key = splitModelKey(fallback);
 			const model = key && ctx.modelRegistry.find(key.provider, key.id);
 			let switched = false;
