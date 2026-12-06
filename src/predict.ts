@@ -11,6 +11,9 @@ export interface BranchEntry {
 	message?: { role?: string; provider?: string; model?: string; responseModel?: string; timestamp?: number; stopReason?: string };
 }
 
+/** Pi's API name for virtual models, which route each request to a physical model. */
+const VIRTUAL_MODEL_API = "pi-virtual";
+
 export function formatDuration(ms: number): string {
 	const minutes = Math.floor(ms / 60_000);
 	if (minutes < 1) return `${Math.max(1, Math.round(ms / 1000))}s`;
@@ -24,7 +27,7 @@ export function formatDuration(ms: number): string {
  */
 export function predictMiss(
 	branch: readonly BranchEntry[],
-	model: { provider: string; id: string; compat?: { allowedFallbackModels?: readonly { provider: string; model: string }[] } },
+	model: { provider: string; id: string; api?: string; compat?: { allowedFallbackModels?: readonly { provider: string; model: string }[] } },
 	ttlMs: number,
 	now: number,
 ): string | undefined {
@@ -36,12 +39,13 @@ export function predictMiss(
 		const message = entry.type === "message" ? entry.message : undefined;
 		// A failed request may never have reached the cache; rely on the last one that completed.
 		if (message?.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted") continue;
-		// The current model must be the one that answered or the one selected then: a virtual model stays selected
-		// while another model answers, and Pi does not record every selection, such as a model given on resume.
+		// A virtual model stays selected while another model answers, so compare it with the selection recorded before
+		// the response. Pi does not record every selection of a physical model, such as one given on resume; the
+		// response itself names it.
 		const answered = `${message.provider}/${message.model}`;
 		const selection = branch.slice(0, index).findLast((earlier) => earlier.type === "model_change");
-		const current = `${model.provider}/${model.id}`;
-		if (current !== answered && current !== `${selection?.provider}/${selection?.modelId}`) return `the last response came from ${answered}`;
+		const last = model.api === VIRTUAL_MODEL_API && selection ? `${selection.provider}/${selection.modelId}` : answered;
+		if (last !== `${model.provider}/${model.id}`) return `the last response came from ${answered}`;
 		// A server-side fallback that Pi knows as a separate model answered instead.
 		const fallback = model.compat?.allowedFallbackModels?.find((allowed) => allowed.model === message.responseModel);
 		if (fallback) return `the last response came from the fallback ${fallback.provider}/${fallback.model}`;

@@ -49,8 +49,10 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 	} catch (error) {
 		const reset = await ctx.ui.confirm("pi-cache-guard", visible(`${error instanceof Error ? error.message : String(error)}\nReplace it with the defaults?`));
 		if (!reset) return;
-		config = { ...DEFAULTS };
-		await saveConfig(agentDir, config);
+		// The file may have been repaired while the question was open.
+		const repaired = await loadConfig(agentDir).catch(() => undefined);
+		config = repaired ?? { ...DEFAULTS };
+		if (!repaired) await saveConfig(agentDir, config);
 	}
 	// Each change is applied to the file as it is now, so a menu open in another session keeps its changes, and a file
 	// that became invalid meanwhile is not overwritten. Saves run in order and report their own failures: nothing
@@ -63,7 +65,11 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 			apply(latest);
 			await saveConfig(agentDir, latest);
 			config = latest;
-		}).catch((error) => ctx.ui.notify(visible(`pi-cache-guard: not saved: ${error instanceof Error ? error.message : String(error)}`), "error"));
+		}).catch(async (error) => {
+			ctx.ui.notify(visible(`pi-cache-guard: not saved: ${error instanceof Error ? error.message : String(error)}`), "error");
+			// Show what the next prompt will use, not the change that was lost.
+			config = await loadConfig(agentDir).catch(() => config);
+		});
 	};
 	const current = ctx.model ? modelKey(ctx.model) : undefined;
 	const marked = (key: string) => visible(key === current ? `${key} (current)` : key);
@@ -109,8 +115,9 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 			}, true);
 		} else if (choice === "fallback") {
 			const keys = modelKeys(ctx, config.fallback ? [config.fallback] : []);
+			// As above, the label carries the state.
 			const picked = await showList(ctx, "Fallback model", [NONE, ...keys].map((key) =>
-				action(key, key === NONE ? "None" : marked(key), key === (config.fallback ?? NONE) ? "selected" : "", key === NONE ? undefined : marked(key))),
+				action(key, `${key === (config.fallback ?? NONE) ? "(x)" : "( )"} ${key === NONE ? "None" : marked(key)}`, "", key === NONE ? undefined : marked(key))),
 			config.fallback ?? NONE, (id, _value, done) => done(id), true);
 			if (picked !== undefined) change((config) => { config.fallback = picked === NONE ? undefined : picked; });
 		} else {

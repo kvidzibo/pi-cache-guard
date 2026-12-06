@@ -47,9 +47,11 @@ test("a model switch, compaction or context edit since the last response is a mi
 	assert.equal(predict(select("openai", "gpt-5"), user, reply(1, { provider: "openai", model: "gpt-5" }), select(model.provider, model.id)), "the last response came from openai/gpt-5");
 	// Pi does not record a model given when resuming; the response itself shows it.
 	assert.equal(predict(select("openai", "gpt-5"), user, reply(1)), undefined);
+	assert.equal(predict(select(model.provider, model.id), user, reply(1, { provider: "openai", model: "gpt-5" })), "the last response came from openai/gpt-5");
 	// A virtual model stays selected while other models answer; switching away and back sends nothing.
-	const virtual = { provider: "router", id: "auto" };
+	const virtual = { provider: "router", id: "auto", api: "pi-virtual" };
 	assert.equal(predictMiss([select("router", "auto"), user, reply(1)], virtual, 5 * MINUTE, NOW), undefined);
+	assert.equal(predictMiss([select("router", "other"), user, reply(1)], virtual, 5 * MINUTE, NOW), "the last response came from anthropic/claude-fable-5-2");
 	assert.equal(predict(select(model.provider, model.id), user, reply(1), select("openai", "gpt-5"), select(model.provider, model.id)), undefined);
 	const withFallback = { ...model, compat: { allowedFallbackModels: [{ provider: "anthropic", model: "claude-opus-5" }] } };
 	assert.equal(predictMiss([user, reply(1, { responseModel: "claude-opus-5" })], withFallback, 5 * MINUTE, NOW),

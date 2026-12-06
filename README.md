@@ -59,7 +59,8 @@ folder (`~/.pi/agent/` by default) and apply to the next prompt without
 }
 ```
 
-`cacheLifetimeSeconds` accepts any number of seconds; leave it out for `auto`.
+`cacheLifetimeSeconds` accepts any positive number of seconds; leave it out for
+`auto`.
 
 ## When it asks
 
