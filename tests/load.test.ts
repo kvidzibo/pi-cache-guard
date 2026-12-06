@@ -115,23 +115,56 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	// The menu saves each change to the file as it is now, and leaves a file alone that became invalid meanwhile.
 	const { initTheme } = await import("@earendil-works/pi-coding-agent");
 	initTheme();
-	const menu = (keys: (() => void)[]) => extension.commands.get("pi-cache-guard").handler("", {
-		mode: "tui", hasUI: true, model: guarded, modelRegistry: { getAvailable: () => [guarded, fallback] },
-		ui: {
-			notify: (text: string) => notices.push(text),
-			custom: (factory: Function) => new Promise((done) => {
-				const list = factory({ requestRender() {} }, { bold: (text: string) => text, fg: (_color: string, text: string) => text }, {}, done);
-				keys.shift()!();
-				list.handleInput("\r");
-				list.handleInput("\x1b");
-			}),
-		},
-	});
+	type List = { handleInput(key: string): void; render(width: number): string[] };
+	const [ENTER, ESCAPE, DOWN] = ["\r", "\x1b", "\x1b[B"];
+	const text = (list: List) => list.render(80).join("\n");
+	// Each step drives one list the menu opens; a list must be closed by its step or by the menu.
+	const menu = async (steps: ((list: List) => void)[], confirm?: () => boolean) => {
+		await extension.commands.get("pi-cache-guard").handler("", {
+			mode: "tui", hasUI: true, model: guarded, modelRegistry: { getAvailable: () => [guarded, fallback] },
+			ui: {
+				notify: (text: string) => notices.push(text),
+				confirm: async () => confirm!(),
+				custom: (factory: Function) => new Promise((done) => {
+					steps.shift()!(factory({ requestRender() {} }, { bold: (text: string) => text, fg: (_color: string, text: string) => text }, {}, done));
+				}),
+			},
+		});
+		assert.equal(steps.length, 0);
+	};
 	const saved = () => readFileSync(join(home, "pi-cache-guard.json"), "utf8");
+	const toggleGuard = (edit: () => void) => (list: List) => { edit(); list.handleInput(ENTER); list.handleInput(ESCAPE); };
+
 	configure({ models: ["anthropic/claude-fable-5-2"] });
-	await menu([() => configure({ models: ["anthropic/claude-opus-5-5"], thresholdTokens: 50_000 })]);
+	await menu([toggleGuard(() => configure({ models: ["anthropic/claude-opus-5-5"], thresholdTokens: 50_000 }))]);
 	assert.deepEqual(JSON.parse(saved()), { enabled: false, models: ["anthropic/claude-opus-5-5"], thresholdTokens: 50_000 });
-	await menu([() => configure("edited by hand, not json")]);
+
+	// The pickers show the saved state in the label, which stays visible when a long model ID clips the value.
+	await menu([
+		(list) => { list.handleInput(DOWN); list.handleInput(ENTER); },
+		(list) => {
+			assert.match(text(list), /\[ \] anthropic\/claude-fable-5-2 \(current\)[^]*\[x\] anthropic\/claude-opus-5-5/);
+			list.handleInput(ENTER);
+			assert.match(text(list), /\[ \] anthropic\/claude-opus-5-5/);
+			list.handleInput(ESCAPE);
+		},
+		(list) => { list.handleInput(DOWN); list.handleInput(DOWN); list.handleInput(ENTER); },
+		(list) => {
+			assert.match(text(list), /\(x\) None[^]*\( \) anthropic\/claude-opus-5-5/);
+			list.handleInput(DOWN);
+			list.handleInput(DOWN);
+			list.handleInput(ENTER);
+		},
+		(list) => list.handleInput(ESCAPE),
+	]);
+	assert.deepEqual(JSON.parse(saved()), { enabled: false, models: [], thresholdTokens: 50_000, fallback: "anthropic/claude-opus-5-5" });
+
+	// A failed save closes the menu instead of showing a change that was lost.
+	await menu([(list) => { configure("edited by hand, not json"); list.handleInput(ENTER); }]);
 	assert.equal(saved(), "edited by hand, not json");
-	assert.match(notices.at(-1)!, /not saved: Invalid config/);
+	assert.match(notices.at(-1)!, /not saved, menu closed: Invalid config/);
+
+	// Resetting an invalid file must not discard a repair made while the question was open.
+	await menu([(list) => list.handleInput(ESCAPE)], () => { configure({ thresholdTokens: 70_000 }); return true; });
+	assert.deepEqual(JSON.parse(saved()), { thresholdTokens: 70_000 });
 });

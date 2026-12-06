@@ -12,10 +12,11 @@ const lifetimeLabel = (seconds: number | undefined) =>
 
 /**
  * A bordered settings list, as in Pi's own /settings. `onChange` gets every activated row; `done(id)` closes the list
- * and resolves with that id, Escape resolves with undefined.
+ * and resolves with that id, Escape and `open.close()` resolve with undefined.
  */
 function showList(
 	ctx: ExtensionCommandContext,
+	open: { close?: () => void },
 	title: string,
 	items: SettingItem[],
 	selected: string | undefined,
@@ -26,6 +27,7 @@ function showList(
 		const list = new SettingsList(items, Math.min(items.length, 10), getSettingsListTheme(),
 			(id, value) => onChange(id, value, done), () => done(undefined), { enableSearch: search });
 		if (selected !== undefined) list.selectItem(selected);
+		open.close = () => done(undefined);
 		const container = new Container();
 		container.addChild(new DynamicBorder());
 		container.addChild(new Text(theme.bold(theme.fg("accent", title)), 2, 0));
@@ -56,7 +58,9 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 	}
 	// Each change is applied to the file as it is now, so a menu open in another session keeps its changes, and a file
 	// that became invalid meanwhile is not overwritten. Saves run in order and report their own failures: nothing
-	// awaits them while a list is open.
+	// awaits them while a list is open. A failure closes the menu, whose rows would show changes that were lost.
+	const open: { close?: () => void } = {};
+	let failed = false;
 	let saving = Promise.resolve();
 	const change = (apply: (config: Config) => void) => {
 		apply(config);
@@ -65,10 +69,10 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 			apply(latest);
 			await saveConfig(agentDir, latest);
 			config = latest;
-		}).catch(async (error) => {
-			ctx.ui.notify(visible(`pi-cache-guard: not saved: ${error instanceof Error ? error.message : String(error)}`), "error");
-			// Show what the next prompt will use, not the change that was lost.
-			config = await loadConfig(agentDir).catch(() => config);
+		}).catch((error) => {
+			if (!failed) ctx.ui.notify(visible(`pi-cache-guard: not saved, menu closed: ${error instanceof Error ? error.message : String(error)}`), "error");
+			failed = true;
+			open.close?.();
 		});
 	};
 	const current = ctx.model ? modelKey(ctx.model) : undefined;
@@ -80,7 +84,7 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 	for (;;) {
 		// A lifetime set by hand in the file stays in the cycle until the menu is redrawn.
 		const lifetime = config.cacheLifetimeSeconds;
-		const choice = await showList(ctx, "Cache guard", [
+		const choice = await showList(ctx, open, "Cache guard", [
 			{ id: "enabled", label: "Guard", currentValue: config.enabled ? "on" : "off", values: ["on", "off"],
 				description: "Ask before a request on a guarded model is likely to miss the prompt cache." },
 			action("models", "Guarded models", config.models.length ? config.models.join(", ") : NONE,
@@ -98,7 +102,7 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 			else done(id);
 		});
 		await saving;
-		if (choice === undefined) return;
+		if (choice === undefined || failed) return;
 		selected = choice;
 		if (choice === "models") {
 			const keys = modelKeys(ctx, config.models);
@@ -109,14 +113,14 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 				id: key, label: label(key), currentValue: config.models.includes(key) ? "guarded" : "off", values: ["guarded", "off"],
 				description: marked(key),
 			}));
-			await showList(ctx, "Guarded models", items, keys.find((key) => config.models.includes(key)) ?? current, (id, value) => {
+			await showList(ctx, open, "Guarded models", items, keys.find((key) => config.models.includes(key)) ?? current, (id, value) => {
 				change((config) => { config.models = [...config.models.filter((key) => key !== id), ...(value === "guarded" ? [id] : [])].sort(); });
 				items.find((item) => item.id === id)!.label = label(id);
 			}, true);
 		} else if (choice === "fallback") {
 			const keys = modelKeys(ctx, config.fallback ? [config.fallback] : []);
 			// As above, the label carries the state.
-			const picked = await showList(ctx, "Fallback model", [NONE, ...keys].map((key) =>
+			const picked = await showList(ctx, open, "Fallback model", [NONE, ...keys].map((key) =>
 				action(key, `${key === (config.fallback ?? NONE) ? "(x)" : "( )"} ${key === NONE ? "None" : marked(key)}`, "", key === NONE ? undefined : marked(key))),
 			config.fallback ?? NONE, (id, _value, done) => done(id), true);
 			if (picked !== undefined) change((config) => { config.fallback = picked === NONE ? undefined : picked; });
@@ -127,5 +131,6 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 			else if (input?.trim()) ctx.ui.notify("Enter a token count such as 100000 or 100k", "error");
 		}
 		await saving;
+		if (failed) return;
 	}
 }
