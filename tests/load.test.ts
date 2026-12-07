@@ -124,6 +124,15 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	assert.equal(await explain(), undefined);
 	configure({});
 	assert.equal(await explain(), undefined);
+	// A guarded virtual model is explained under its own name, not that of the model it routed to.
+	const routed = async (models: string[]) => {
+		configure({ models });
+		return (await extension.handlers.get("turn_end")[0]({ type: "turn_end", messageEntryId: "now", entries: [] }, {
+			sessionManager: { getBranch: () => [{ id: "pick", type: "model_change", provider: "router", modelId: "auto" }, answer("before", 12), answer("now", 0)] },
+			modelRegistry: { find: (provider: string) => provider === "router" ? { provider, id: "auto", api: "pi-virtual" } : guarded },
+		}))?.entries?.length;
+	};
+	assert.deepEqual([await routed(["router/auto"]), await routed(models)], [1, undefined]);
 
 	// A broken config warns once and never blocks a prompt.
 	configure("not json");

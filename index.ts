@@ -4,7 +4,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { type Config, formatTokens, loadConfig, modelKey, splitModelKey } from "./src/config.ts";
 import { type CacheMiss, explainCacheMiss } from "./src/explain.ts";
 import { showMenu, visible } from "./src/menu.ts";
-import { predictMiss } from "./src/predict.ts";
+import { predictMiss, VIRTUAL_MODEL_API } from "./src/predict.ts";
 
 /** Used when neither the config nor Pi's model catalog gives a lifetime; the shortest common provider default. */
 const DEFAULT_LIFETIME_MS = 300_000;
@@ -85,8 +85,13 @@ export default function (pi: ExtensionAPI) {
 		const branch = ctx.sessionManager.getBranch();
 		const reply = branch.find((entry) => entry.id === event.messageEntryId);
 		const answered = reply?.type === "message" && reply.message.role === "assistant" ? reply.message : undefined;
-		// Guarded is the model that was asked, as for the confirmation. Unguarded models stay quiet: providers that cache on a best-effort basis miss often, with nothing to name.
-		if (!answered || !config.models.includes(`${answered.provider}/${answered.model}`)) return;
+		if (!answered) return;
+		// Guarded is the model that was asked, as for the confirmation: a virtual model stays selected while the
+		// physical model it routed to answers. Unguarded models stay quiet: providers that cache on a best-effort
+		// basis miss often, with nothing to name.
+		const selection = branch.slice(0, branch.indexOf(reply)).findLast((entry) => entry.type === "model_change");
+		const virtual = selection && ctx.modelRegistry.find(selection.provider, selection.modelId)?.api === VIRTUAL_MODEL_API;
+		if (!config.models.includes(virtual ? `${selection.provider}/${selection.modelId}` : `${answered.provider}/${answered.model}`)) return;
 		// The lifetime is that of the model that answered, which a server-side fallback makes a different one.
 		const model = (answered.responseModel && ctx.modelRegistry.find(answered.provider, answered.responseModel)) || ctx.modelRegistry.find(answered.provider, answered.model);
 		const miss = explainCacheMiss(branch, event.messageEntryId, lifetimeMs(config, model));

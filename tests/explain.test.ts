@@ -27,7 +27,7 @@ test("cache misses name the prompt, tool, history, model and idle causes", () =>
 	// A server-side fallback answers under the requested model's name.
 	const fallback: any = reply(8_000, 52_000);
 	fallback.message.responseModel = "opus";
-	assert.deepEqual(explain([head, first, fallback])!.causes, ["model changed: claude-bridge/fable → claude-bridge/opus"]);
+	assert.deepEqual(explain([head, first, fallback])!.causes, ["model changed: claude-bridge/fable → claude-bridge/fable (answered by opus)"]);
 	assert.deepEqual(explain([head, reply(0, 60_000, 1, "gpt", 0, "openai-codex"), uncached("openai-codex")])!.causes, ["unknown: no prompt, tool or history change recorded"]);
 	// The lifetime is the caller's; Pi's cache warming for the model counts as use.
 	const warm = () => entry({ type: "usage", kind: "cache_warm", provider: "claude-bridge", model: "fable" }, 4);

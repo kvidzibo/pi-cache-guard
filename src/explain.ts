@@ -136,7 +136,7 @@ export function explainCacheMiss(branch: any[], entryId: string, ttlMs: number):
 
 	const causes: string[] = [];
 	// A server-side fallback answers under the requested model's name; `responseModel` tells them apart.
-	const answered = (message: any) => `${message.provider}/${message.responseModel ?? message.model}`;
+	const answered = ({ provider, model, responseModel }: any) => `${provider}/${model}${responseModel && responseModel !== model ? ` (answered by ${responseModel})` : ""}`;
 	if (previous.provider !== now.provider || previous.model !== now.model || previous.responseModel !== now.responseModel) causes.push(`model changed: ${answered(previous)} → ${answered(now)}`);
 	// A reply continuing a query is sent no prompt change at all. One starting a query is sent
 	// every change since the previous query began: those made mid-run reach the model, and
@@ -162,10 +162,10 @@ export function explainCacheMiss(branch: any[], entryId: string, ttlMs: number):
 		if (entry.type === "context_edit" && edited(branch, entry, start) >= 0 && edited(branch, entry, start) < start) causes.push("a context edit replaced or removed an earlier entry");
 	}
 	// A message carries the time its request began, which is when it used the cache. Pi's cache warming counts as
-	// use too: a refresh sent while the previous response streamed is recorded before it, one sent while this
-	// response streamed came too late.
+	// use too, recorded under the name the provider answered with: a refresh sent while the previous response
+	// streamed is recorded before it, one sent while this response streamed came too late.
 	const used = branch.slice(0, end).reduce((latest, entry) => {
-		const at = warmed(entry) && [now.model, now.responseModel].includes(entry.model) ? Date.parse(entry.timestamp) || 0 : 0;
+		const at = warmed(entry) && entry.model === (now.responseModel ?? now.model) ? Date.parse(entry.timestamp) || 0 : 0;
 		return at <= now.timestamp ? Math.max(latest, at) : latest;
 	}, previous.timestamp);
 	const idle = now.timestamp - used;
