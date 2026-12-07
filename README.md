@@ -4,7 +4,8 @@ Asks before a large request on an expensive model misses the prompt cache in
 [Pi](https://pi.dev). Coming back to a 150k-token conversation after the cache
 has expired re-bills the whole context at the full input price; the guard stops
 the prompt first and lets you send it anyway, switch to a cheaper model, or
-cancel. When a request misses the cache anyway, a transcript notice says why.
+cancel. When a request on a guarded model misses the cache anyway, a transcript
+notice says why.
 
 [GitHub](https://github.com/kvidzibo/pi-cache-guard)
 
@@ -35,7 +36,7 @@ Run `/pi-cache-guard` (TUI only):
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | Guard | on | Turns the confirmation and the miss notice on or off. |
-| Guarded models | none | Models to ask about, picked from the models available to you. Other models are never interrupted. |
+| Guarded models | none | Models to ask about and to explain misses for, picked from the models available to you. Other models are never interrupted. |
 | Context threshold | 100k tokens | Ask only when the context is at least this large. Accepts `100000`, `100k`, `1.5m`. |
 | Fallback model | none | Adds "Switch to … and send" to the confirmation. |
 | Cache lifetime | auto | Idle time after which the cache counts as lost: `auto`, 5 minutes or 1 hour. |
@@ -84,7 +85,7 @@ images are not restored.
 
 ## After a miss
 
-When a response on any model rewrote 20,000 or more prompt tokens and read less
+When a response from a guarded model rewrote 20,000 or more prompt tokens and read less
 than half of the previous prompt from the cache, a notice in the transcript
 names what changed since the previous response:
 

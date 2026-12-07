@@ -2,7 +2,7 @@
 
 ## 0.2.0
 
-- After a cache miss, a transcript notice names the cause: prompt sections,
+- After a cache miss on a guarded model, a transcript notice names the cause: prompt sections,
   tools, compaction, context edits, a model change or idle time.
 
 ## 0.1.0

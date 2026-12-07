@@ -83,7 +83,8 @@ export default function (pi: ExtensionAPI) {
 		const branch = ctx.sessionManager.getBranch();
 		const reply = branch.find((entry) => entry.id === event.messageEntryId);
 		const answered = reply?.type === "message" && reply.message.role === "assistant" ? reply.message : undefined;
-		if (!answered) return;
+		// Unguarded models stay quiet: providers that cache on a best-effort basis miss often, with nothing to name.
+		if (!answered || !config.models.includes(`${answered.provider}/${answered.model}`)) return;
 		const miss = explainCacheMiss(branch, event.messageEntryId, lifetimeMs(config, ctx.modelRegistry.find(answered.provider, answered.model)));
 		if (miss) return { entries: [...event.entries, { type: "custom", customType: "cache-miss", data: miss }] };
 	});

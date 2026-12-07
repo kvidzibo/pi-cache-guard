@@ -105,7 +105,7 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	assert.equal(await send((options) => options[1]), "handled");
 	assert.deepEqual(dialogs.at(-1)!.options, ["Send anyway", "Cancel"]);
 
-	// After a miss the transcript names the cause, with the configured lifetime, unless the guard is off.
+	// After a miss the transcript names the cause, with the configured lifetime, for guarded models while the guard is on.
 	const at = Date.now();
 	const answer = (id: string, minutesAgo: number) => ({
 		id, type: "message", timestamp: new Date(at - minutesAgo * 60_000).toISOString(),
@@ -115,11 +115,14 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 		{ type: "turn_end", messageEntryId: "now", entries: [] },
 		{ sessionManager: { getBranch: () => [answer("before", 12), answer("now", 0)] }, modelRegistry: { find: () => guarded } },
 	))?.entries;
-	configure({});
+	const models = ["anthropic/claude-fable-5-2"];
+	configure({ models });
 	assert.deepEqual(await explain(), [{ type: "custom", customType: "cache-miss", data: { rewritten: 60_002, read: 0, cost: 0.3, causes: ["idle 12 min: cache expired"] } }]);
-	configure({ cacheLifetimeSeconds: 3600 });
+	configure({ models, cacheLifetimeSeconds: 3600 });
 	assert.match((await explain())[0].data.causes[0], /^unknown/);
-	configure({ enabled: false });
+	configure({ models, enabled: false });
+	assert.equal(await explain(), undefined);
+	configure({});
 	assert.equal(await explain(), undefined);
 
 	// A broken config warns once and never blocks a prompt.
