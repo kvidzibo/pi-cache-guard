@@ -102,6 +102,8 @@ Cache miss: 21,715 tokens rewritten ($0.22), 9,983 read
   compaction; edits to earlier context; a model change; idle time beyond the
   cache lifetime, counting Pi's cache warming as use.
 - `unknown` means the session recorded none of these.
+- No notice on a provider that reports no cache usage to Pi: there is no miss
+  to measure.
 - [pi-claude-bridge](https://www.npmjs.com/package/pi-claude-bridge) keeps the
   prompt and tools of a running query until the agent stops, so a change made
   mid-run misses the cache on the next query. Such a change is marked

@@ -69,11 +69,13 @@ export default function (pi: ExtensionAPI) {
 	pi.registerEntryRenderer<CacheMiss>("cache-miss", (entry, _options, theme) => {
 		const miss = entry.data;
 		if (!miss) return undefined;
-		const cost = miss.cost ? ` ($${miss.cost.toFixed(2)})` : "";
+		// The entry comes from the session file and its excerpts from prompt files: print numbers as numbers and
+		// keep terminal control characters out of the transcript.
+		const count = (tokens: unknown) => Number(tokens).toLocaleString("en-US");
+		const cost = Number(miss.cost) ? ` ($${Number(miss.cost).toFixed(2)})` : "";
 		return new Text([
-			theme.fg("warning", `Cache miss: ${miss.rewritten.toLocaleString("en-US")} tokens rewritten${cost}, ${miss.read.toLocaleString("en-US")} read`),
-			// Excerpts come from prompt files: keep terminal control characters out of the transcript.
-			...miss.causes.flatMap((cause) => cause.split("\n")).map((line) => theme.fg("muted", `  ${visible(line)}`)),
+			theme.fg("warning", `Cache miss: ${count(miss.rewritten)} tokens rewritten${cost}, ${count(miss.read)} read`),
+			...[miss.causes].flat().flatMap((cause) => String(cause).split("\n")).map((line) => theme.fg("muted", `  ${visible(line)}`)),
 		].join("\n"), 1, 0);
 	});
 	pi.on("turn_end", async (event, ctx) => {
@@ -83,9 +85,11 @@ export default function (pi: ExtensionAPI) {
 		const branch = ctx.sessionManager.getBranch();
 		const reply = branch.find((entry) => entry.id === event.messageEntryId);
 		const answered = reply?.type === "message" && reply.message.role === "assistant" ? reply.message : undefined;
-		// Unguarded models stay quiet: providers that cache on a best-effort basis miss often, with nothing to name.
+		// Guarded is the model that was asked, as for the confirmation. Unguarded models stay quiet: providers that cache on a best-effort basis miss often, with nothing to name.
 		if (!answered || !config.models.includes(`${answered.provider}/${answered.model}`)) return;
-		const miss = explainCacheMiss(branch, event.messageEntryId, lifetimeMs(config, ctx.modelRegistry.find(answered.provider, answered.model)));
+		// The lifetime is that of the model that answered, which a server-side fallback makes a different one.
+		const model = (answered.responseModel && ctx.modelRegistry.find(answered.provider, answered.responseModel)) || ctx.modelRegistry.find(answered.provider, answered.model);
+		const miss = explainCacheMiss(branch, event.messageEntryId, lifetimeMs(config, model));
 		if (miss) return { entries: [...event.entries, { type: "custom", customType: "cache-miss", data: miss }] };
 	});
 

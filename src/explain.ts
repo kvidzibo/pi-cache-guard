@@ -126,12 +126,18 @@ export function explainCacheMiss(branch: any[], entryId: string, ttlMs: number):
 	const previous = branch[start].message, now = reply.message, usage = now.usage;
 	const rewritten = usage.input + usage.cacheWrite;
 	if (rewritten < MIN_REWRITTEN || usage.cacheRead >= promptTokens(previous.usage) / 2) return;
-	// A provider that never reports caching has no misses to explain.
-	const cached = ({ cacheRead, cacheWrite }: any) => cacheRead + cacheWrite > 0;
-	if (!cached(usage) && !branch.slice(0, end).some((entry) => isReply(entry) && cached(entry.message.usage))) return;
+	// A provider that never reports caching, in a response or one of Pi's cache refreshes, has no misses to explain.
+	const warmed = (entry: any) => entry.type === "usage" && entry.kind === "cache_warm" && entry.provider === now.provider;
+	const cached = (entry: any) => {
+		const reported = isReply(entry) && entry.message.provider === now.provider ? entry.message.usage : warmed(entry) ? entry.usage : undefined;
+		return !!reported && reported.cacheRead + reported.cacheWrite > 0;
+	};
+	if (!branch.slice(0, end + 1).some(cached)) return;
 
 	const causes: string[] = [];
-	if (previous.provider !== now.provider || previous.model !== now.model) causes.push(`model changed: ${previous.provider}/${previous.model} → ${now.provider}/${now.model}`);
+	// A server-side fallback answers under the requested model's name; `responseModel` tells them apart.
+	const answered = (message: any) => `${message.provider}/${message.responseModel ?? message.model}`;
+	if (previous.provider !== now.provider || previous.model !== now.model || previous.responseModel !== now.responseModel) causes.push(`model changed: ${answered(previous)} → ${answered(now)}`);
 	// A reply continuing a query is sent no prompt change at all. One starting a query is sent
 	// every change since the previous query began: those made mid-run reach the model, and
 	// miss the cache, only now.
@@ -155,11 +161,13 @@ export function explainCacheMiss(branch: any[], entryId: string, ttlMs: number):
 		// not a retry omitting a later failed reply, nor a target already compacted away.
 		if (entry.type === "context_edit" && edited(branch, entry, start) >= 0 && edited(branch, entry, start) < start) causes.push("a context edit replaced or removed an earlier entry");
 	}
-	// Entries are stamped when complete; the message carries the time its request began. Pi's cache warming
-	// counts as use.
-	const used = branch.slice(start, end).reduce((latest, entry, index) =>
-		index === 0 || (entry.type === "usage" && entry.kind === "cache_warm" && entry.provider === now.provider && [now.model, now.responseModel].includes(entry.model))
-			? Math.max(latest, Date.parse(entry.timestamp) || 0) : latest, 0);
+	// A message carries the time its request began, which is when it used the cache. Pi's cache warming counts as
+	// use too: a refresh sent while the previous response streamed is recorded before it, one sent while this
+	// response streamed came too late.
+	const used = branch.slice(0, end).reduce((latest, entry) => {
+		const at = warmed(entry) && [now.model, now.responseModel].includes(entry.model) ? Date.parse(entry.timestamp) || 0 : 0;
+		return at <= now.timestamp ? Math.max(latest, at) : latest;
+	}, previous.timestamp);
 	const idle = now.timestamp - used;
 	if (idle > ttlMs) causes.push(`idle ${Math.round(idle / 60_000)} min: cache expired`);
 	if (!causes.length) causes.push(`unknown: no prompt, tool or history change recorded${now.provider === KEEPS_PROMPT ? " (trace with CLAUDE_BRIDGE_TRACE_DIR)" : ""}`);

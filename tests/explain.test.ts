@@ -21,11 +21,22 @@ test("cache misses name the prompt, tool, history, model and idle causes", () =>
 	// A provider that never reports caching has no misses; one that did, and now reads nothing, has.
 	const uncached = (provider: string): any => { const full: any = reply(0, 0, 1, "gpt", 0, provider); full.message.usage.input = 60_000; return full; };
 	assert.equal(explain([head, uncached("local"), uncached("local")]), undefined);
+	assert.equal(explain([head, first, uncached("local")]), undefined, "another provider's cache reports");
+	const refresh = entry({ type: "usage", kind: "cache_warm", provider: "local", model: "gpt", usage: { input: 0, cacheRead: 60_000, cacheWrite: 0 } });
+	assert.match(explain([head, uncached("local"), refresh, uncached("local")])!.causes[0], /^unknown/);
+	// A server-side fallback answers under the requested model's name.
+	const fallback: any = reply(8_000, 52_000);
+	fallback.message.responseModel = "opus";
+	assert.deepEqual(explain([head, first, fallback])!.causes, ["model changed: claude-bridge/fable → claude-bridge/opus"]);
 	assert.deepEqual(explain([head, reply(0, 60_000, 1, "gpt", 0, "openai-codex"), uncached("openai-codex")])!.causes, ["unknown: no prompt, tool or history change recorded"]);
 	// The lifetime is the caller's; Pi's cache warming for the model counts as use.
 	const warm = () => entry({ type: "usage", kind: "cache_warm", provider: "claude-bridge", model: "fable" }, 4);
 	assert.deepEqual(explain([head, reply(0, 60_000), reply(8_000, 52_000, 8)], 300_000)!.causes, ["idle 8 min: cache expired"]);
 	assert.match(explain([head, reply(0, 60_000), warm(), reply(8_000, 52_000, 4)], 300_000)!.causes[0], /^unknown/);
+	// The cache was last used when the previous request began, not when its response ended, and a refresh
+	// sent while the missing response streamed came too late.
+	assert.deepEqual(explain([head, reply(0, 60_000, 1, "fable", 8), reply(8_000, 52_000)], 300_000)!.causes, ["idle 9 min: cache expired"]);
+	assert.deepEqual(explain([head, reply(0, 60_000), warm(), reply(8_000, 52_000, -1, "fable", 2)], 120_000)!.causes, ["idle 3 min: cache expired"]);
 	assert.equal(explain([head, reply(0, 60_000)]), undefined, "first request");
 
 	const delta = system({
