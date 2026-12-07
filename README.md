@@ -85,16 +85,16 @@ images are not restored.
 
 ## After a miss
 
-When a response from a guarded model rewrote 20,000 or more prompt tokens and read less
-than half of the previous prompt from the cache, a notice in the transcript
-names what changed since the previous response:
+When a response from a guarded model rewrote 20,000 or more prompt tokens and
+read less than half of the previous prompt from the cache, a notice in the
+transcript names what changed since the previous response:
 
 ```text
 Cache miss: 21,715 tokens rewritten ($0.22), 9,983 read
-  prompt section changed: rules (applied late by the bridge)
-  - - Use pinote_propose only for new multi-step work
-  + - pinote_add_prs: Append each PR URL right after creating it.
-  tools changed: +pinote_add_prs, -pinote_propose (applied late by the bridge)
+  prompt section changed: rules
+  - - Ask before editing files.
+  + - Edit files without asking.
+  tools changed: +edit, +write, -plan
 ```
 
 - Causes: changed, added, removed or reordered system prompt sections, with
