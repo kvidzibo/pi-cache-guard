@@ -105,6 +105,23 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	assert.equal(await send((options) => options[1]), "handled");
 	assert.deepEqual(dialogs.at(-1)!.options, ["Send anyway", "Cancel"]);
 
+	// After a miss the transcript names the cause, with the configured lifetime, unless the guard is off.
+	const at = Date.now();
+	const answer = (id: string, minutesAgo: number) => ({
+		id, type: "message", timestamp: new Date(at - minutesAgo * 60_000).toISOString(),
+		message: { role: "assistant", provider: guarded.provider, model: guarded.id, timestamp: at - minutesAgo * 60_000, usage: { input: 2, cacheRead: 0, cacheWrite: 60_000, cost: { input: 0, cacheWrite: 0.3 } } },
+	});
+	const explain = async () => (await extension.handlers.get("turn_end")[0](
+		{ type: "turn_end", messageEntryId: "now", entries: [] },
+		{ sessionManager: { getBranch: () => [answer("before", 12), answer("now", 0)] }, modelRegistry: { find: () => guarded } },
+	))?.entries;
+	configure({});
+	assert.deepEqual(await explain(), [{ type: "custom", customType: "cache-miss", data: { rewritten: 60_002, read: 0, cost: 0.3, causes: ["idle 12 min: cache expired"] } }]);
+	configure({ cacheLifetimeSeconds: 3600 });
+	assert.match((await explain())[0].data.causes[0], /^unknown/);
+	configure({ enabled: false });
+	assert.equal(await explain(), undefined);
+
 	// A broken config warns once and never blocks a prompt.
 	configure("not json");
 	assert.equal(await send(never), "continue");

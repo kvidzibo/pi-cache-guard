@@ -1,6 +1,8 @@
 import { getPromptCacheTtlMs } from "@earendil-works/pi-ai";
 import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { formatTokens, loadConfig, modelKey, splitModelKey } from "./src/config.ts";
+import { Text } from "@earendil-works/pi-tui";
+import { type Config, formatTokens, loadConfig, modelKey, splitModelKey } from "./src/config.ts";
+import { type CacheMiss, explainCacheMiss } from "./src/explain.ts";
 import { showMenu, visible } from "./src/menu.ts";
 import { predictMiss } from "./src/predict.ts";
 
@@ -8,6 +10,8 @@ import { predictMiss } from "./src/predict.ts";
 const DEFAULT_LIFETIME_MS = 300_000;
 const SEND = "Send anyway";
 const CANCEL = "Cancel";
+const lifetimeMs = (config: Config, model: Parameters<typeof getPromptCacheTtlMs>[0] | undefined) =>
+	config.cacheLifetimeSeconds !== undefined ? config.cacheLifetimeSeconds * 1000 : (model && getPromptCacheTtlMs(model)) ?? DEFAULT_LIFETIME_MS;
 const message = (error: unknown) => visible(`pi-cache-guard: ${error instanceof Error ? error.message : String(error)}`).replaceAll("\n", " ");
 
 export default function (pi: ExtensionAPI) {
@@ -31,10 +35,7 @@ export default function (pi: ExtensionAPI) {
 		if (!config.enabled || !config.models.includes(current)) return;
 		const tokens = ctx.getContextUsage()?.tokens;
 		if (tokens == null || tokens < config.thresholdTokens) return;
-		const ttlMs = config.cacheLifetimeSeconds !== undefined
-			? config.cacheLifetimeSeconds * 1000
-			: getPromptCacheTtlMs(ctx.model) ?? DEFAULT_LIFETIME_MS;
-		const reason = predictMiss(ctx.sessionManager.getBranch(), ctx.model, ttlMs, Date.now());
+		const reason = predictMiss(ctx.sessionManager.getBranch(), ctx.model, lifetimeMs(config, ctx.model), Date.now());
 		if (!reason) return;
 
 		// Switching misses the cache too, but at the fallback model's price.
@@ -62,6 +63,29 @@ export default function (pi: ExtensionAPI) {
 		// Give the prompt back instead of dropping it.
 		ctx.ui.setEditorText(event.text);
 		return { action: "handled" };
+	});
+
+	// After a miss, say why: a transcript notice that is never sent to the model.
+	pi.registerEntryRenderer<CacheMiss>("cache-miss", (entry, _options, theme) => {
+		const miss = entry.data;
+		if (!miss) return undefined;
+		const cost = miss.cost ? ` ($${miss.cost.toFixed(2)})` : "";
+		return new Text([
+			theme.fg("warning", `Cache miss: ${miss.rewritten.toLocaleString("en-US")} tokens rewritten${cost}, ${miss.read.toLocaleString("en-US")} read`),
+			// Excerpts come from prompt files: keep terminal control characters out of the transcript.
+			...miss.causes.flatMap((cause) => cause.split("\n")).map((line) => theme.fg("muted", `  ${visible(line)}`)),
+		].join("\n"), 1, 0);
+	});
+	pi.on("turn_end", async (event, ctx) => {
+		// The input gate reports a broken config.
+		const config = await loadConfig(getAgentDir()).catch(() => undefined);
+		if (!config?.enabled) return;
+		const branch = ctx.sessionManager.getBranch();
+		const reply = branch.find((entry) => entry.id === event.messageEntryId);
+		const answered = reply?.type === "message" && reply.message.role === "assistant" ? reply.message : undefined;
+		if (!answered) return;
+		const miss = explainCacheMiss(branch, event.messageEntryId, lifetimeMs(config, ctx.modelRegistry.find(answered.provider, answered.model)));
+		if (miss) return { entries: [...event.entries, { type: "custom", customType: "cache-miss", data: miss }] };
 	});
 
 	pi.registerCommand("pi-cache-guard", {
