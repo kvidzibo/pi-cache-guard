@@ -12,7 +12,7 @@ export interface BranchEntry {
 }
 
 /** Pi's API name for virtual models, which route each request to a physical model. */
-const VIRTUAL_MODEL_API = "pi-virtual";
+export const VIRTUAL_MODEL_API = "pi-virtual";
 
 export function formatDuration(ms: number): string {
 	const minutes = Math.floor(ms / 60_000);

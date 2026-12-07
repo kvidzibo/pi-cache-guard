@@ -4,7 +4,8 @@ Asks before a large request on an expensive model misses the prompt cache in
 [Pi](https://pi.dev). Coming back to a 150k-token conversation after the cache
 has expired re-bills the whole context at the full input price; the guard stops
 the prompt first and lets you send it anyway, switch to a cheaper model, or
-cancel.
+cancel. When a request on a guarded model misses the cache anyway, a transcript
+notice says why.
 
 [GitHub](https://github.com/kvidzibo/pi-cache-guard)
 
@@ -34,8 +35,8 @@ Run `/pi-cache-guard` (TUI only):
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| Guard | on | Turns the confirmation on or off. |
-| Guarded models | none | Models to ask about, picked from the models available to you. Other models are never interrupted. |
+| Guard | on | Turns the confirmation and the miss notice on or off. |
+| Guarded models | none | Models to ask about and to explain misses for, picked from the models available to you. Other models are never interrupted. |
 | Context threshold | 100k tokens | Ask only when the context is at least this large. Accepts `100000`, `100k`, `1.5m`. |
 | Fallback model | none | Adds "Switch to … and send" to the confirmation. |
 | Cache lifetime | auto | Idle time after which the cache counts as lost: `auto`, 5 minutes or 1 hour. |
@@ -82,12 +83,42 @@ sends the prompt. The fallback model starts with a cache miss of its own, at
 its own price. "Cancel" and Escape put the prompt back in the editor; attached
 images are not restored.
 
+## After a miss
+
+When a response from a guarded model rewrote 20,000 or more prompt tokens and
+read less than half of the previous prompt from the cache, a notice in the
+transcript names what changed since the previous response:
+
+```text
+Cache miss: 21,715 tokens rewritten ($0.22), 9,983 read
+  prompt section changed: rules
+  - - Ask before editing files.
+  + - Edit files without asking.
+  tools changed: +edit, +write, -plan
+```
+
+- Causes: changed, added, removed or reordered system prompt sections, with
+  the first changed line; added (`+`), removed (`-`) or redefined (`~`) tools;
+  compaction; edits to earlier context; a model change; idle time beyond the
+  cache lifetime, counting Pi's cache warming as use.
+- `unknown` means the session recorded none of these.
+- No notice on a provider that reports no cache usage to Pi: there is no miss
+  to measure.
+- [pi-claude-bridge](https://www.npmjs.com/package/pi-claude-bridge) keeps the
+  prompt and tools of a running query until the agent stops, so a change made
+  mid-run misses the cache on the next query. Such a change is marked
+  `applied late by the bridge`.
+
+The notice is read from the session log, costs no model call and is never sent
+to the model. It lists what changed, not what the provider's cache keyed on: a
+listed change may be harmless on a provider that caches around it.
+
 ## Limitations
 
 - It is a prediction from session history. The provider reports the real cache
   result only in the response, so expect occasional false alarms and misses
   that were not announced.
-- Not detected: changes to the system prompt, the tool set or the thinking
+- Not predicted: changes to the system prompt, the tool set or the thinking
   level, a provider answering with a different model without Pi knowing it
   as a fallback, and provider-side eviction before the lifetime ends.
 - Not asked about: prompts sent while the agent is running, messages sent by

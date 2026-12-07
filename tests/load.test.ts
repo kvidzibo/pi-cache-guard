@@ -105,6 +105,35 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	assert.equal(await send((options) => options[1]), "handled");
 	assert.deepEqual(dialogs.at(-1)!.options, ["Send anyway", "Cancel"]);
 
+	// After a miss the transcript names the cause, with the configured lifetime, for guarded models while the guard is on.
+	const at = Date.now();
+	const answer = (id: string, minutesAgo: number) => ({
+		id, type: "message", timestamp: new Date(at - minutesAgo * 60_000).toISOString(),
+		message: { role: "assistant", provider: guarded.provider, model: guarded.id, timestamp: at - minutesAgo * 60_000, usage: { input: 2, cacheRead: 0, cacheWrite: 60_000, cost: { input: 0, cacheWrite: 0.3 } } },
+	});
+	const explain = async () => (await extension.handlers.get("turn_end")[0](
+		{ type: "turn_end", messageEntryId: "now", entries: [] },
+		{ sessionManager: { getBranch: () => [answer("before", 12), answer("now", 0)] }, modelRegistry: { find: () => guarded } },
+	))?.entries;
+	const models = ["anthropic/claude-fable-5-2"];
+	configure({ models });
+	assert.deepEqual(await explain(), [{ type: "custom", customType: "cache-miss", data: { rewritten: 60_002, read: 0, cost: 0.3, causes: ["idle 12 min: cache expired"] } }]);
+	configure({ models, cacheLifetimeSeconds: 3600 });
+	assert.match((await explain())[0].data.causes[0], /^unknown/);
+	configure({ models, enabled: false });
+	assert.equal(await explain(), undefined);
+	configure({});
+	assert.equal(await explain(), undefined);
+	// A guarded virtual model is explained under its own name, not that of the model it routed to.
+	const routed = async (models: string[]) => {
+		configure({ models });
+		return (await extension.handlers.get("turn_end")[0]({ type: "turn_end", messageEntryId: "now", entries: [] }, {
+			sessionManager: { getBranch: () => [{ id: "pick", type: "model_change", provider: "router", modelId: "auto" }, answer("before", 12), answer("now", 0)] },
+			modelRegistry: { find: (provider: string) => provider === "router" ? { provider, id: "auto", api: "pi-virtual" } : guarded },
+		}))?.entries?.length;
+	};
+	assert.deepEqual([await routed(["router/auto"]), await routed(models)], [1, undefined]);
+
 	// A broken config warns once and never blocks a prompt.
 	configure("not json");
 	assert.equal(await send(never), "continue");
