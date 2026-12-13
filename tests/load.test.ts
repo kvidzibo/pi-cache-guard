@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, statSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { gunzipSync } from "node:zlib";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const guarded = { provider: "anthropic", id: "claude-fable-5-2" };
@@ -133,6 +134,36 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 		}))?.entries?.length;
 	};
 	assert.deepEqual([await routed(["router/auto"]), await routed(models)], [1, undefined]);
+
+	// Debugging works without the guard and writes only misses, retaining earlier captures.
+	const dir = join(home, "cache-misses");
+	const ctx = { model: guarded, sessionManager: { getSessionId: () => "example" } };
+	const request = async (input: string[], cacheRead: number) => {
+		await extension.handlers.get("before_provider_request")[0]({ payload: { input } }, ctx);
+		await extension.handlers.get("message_end")[0]({ message: {
+			role: "assistant", timestamp: Date.now(), usage: { input: 5000 - cacheRead, cacheRead, cacheWrite: 0 },
+		} }, ctx);
+	};
+	configure({ enabled: false, debug: "fingerprints", debugModels: "all" });
+	await request(["private"], 0);
+	await request(["private", "second"], 4900);
+	assert.throws(() => readdirSync(dir), { code: "ENOENT" });
+	await request(["private", "changed"], 0);
+	const folder = join(dir, readdirSync(dir)[0]);
+	assert.deepEqual(readdirSync(folder), ["diagnostics.json"]);
+	const metadata = readFileSync(join(folder, "diagnostics.json"), "utf8");
+	assert.equal(JSON.parse(metadata).firstChangedItem, 1);
+	assert.doesNotMatch(metadata, /private|second/);
+	configure({ debug: "full", models });
+	await request(["private"], 4900);
+	await request(["private", "next"], 0);
+	assert.equal(readdirSync(dir).length, 2);
+	const pair = join(dir, readdirSync(dir).find((name) => join(dir, name) !== folder)!);
+	for (const [name, input] of [["previous", ["private"]], ["current", ["private", "next"]]] as const) {
+		const file = join(pair, name + ".json.gz");
+		assert.equal(statSync(file).mode & 0o777, 0o600);
+		assert.deepEqual(JSON.parse(gunzipSync(readFileSync(file)).toString()), { input });
+	}
 
 	// A broken config warns once and never blocks a prompt.
 	configure("not json");
