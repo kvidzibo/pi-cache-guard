@@ -1,6 +1,7 @@
 import { DynamicBorder, getSettingsListTheme, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { Container, type SettingItem, SettingsList, Text } from "@earendil-works/pi-tui";
 import { type Config, DEFAULTS, formatTokens, loadConfig, modelKey, parseTokens, saveConfig } from "./config.ts";
+import { captureStats } from "./debug.ts";
 
 /** Model names and config values are shown in dialogs; drop terminal control characters, keep tabs and newlines. */
 export const visible = (text: string) => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
@@ -80,6 +81,7 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 	const action = (id: string, label: string, value: string, description?: string): SettingItem =>
 		({ id, label, currentValue: visible(value), values: [visible(value)], description });
 
+	const stats = await captureStats(agentDir).catch(() => undefined);
 	let selected = "enabled";
 	for (;;) {
 		// A lifetime set by hand in the file stays in the cycle until the menu is redrawn.
@@ -96,15 +98,32 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 			{ id: "lifetime", label: "Cache lifetime", currentValue: lifetimeLabel(lifetime),
 				values: [...new Set([lifetimeLabel(lifetime), ...Object.keys(LIFETIMES)])],
 				description: "Idle time after which the cache counts as lost. auto: the lifetime Pi knows for the model, else 5 minutes." },
+			action("debug", "Debug cache misses", config.debug ?? "off",
+				"Independent of Guard. Full saves both requests, including secrets and images. No automatic deletion."),
+			{ id: "debugModels", label: "Debug models", currentValue: config.debugModels ?? "guarded", values: ["guarded", "all"],
+				description: "Capture misses for guarded models only or for all models." },
+			action("captures", "Saved captures", stats ? `${stats.count} (${(stats.bytes / 1024).toFixed(1)} KiB)` : "unavailable",
+				stats ? visible(stats.path) : "Could not read the capture directory."),
 		], selected, (id, value, done) => {
 			if (id === "enabled") change((config) => { config.enabled = value === "on"; });
 			else if (id === "lifetime") change((config) => { config.cacheLifetimeSeconds = value in LIFETIMES ? LIFETIMES[value] : lifetime; });
-			else done(id);
+			else if (id === "debugModels") change((config) => { config.debugModels = value === "all" ? "all" : "guarded"; });
+			else if (id !== "captures") done(id);
 		});
 		await saving;
 		if (choice === undefined || failed) return;
 		selected = choice;
-		if (choice === "models") {
+		if (choice === "debug") {
+			const modes = ["off", "fingerprints", "full"] as const;
+			const active = config.debug ?? "off";
+			const picked = await showList(ctx, open, "Debug cache misses", modes.map((mode) =>
+				action(mode, `${mode === active ? "(x)" : "( )"} ${mode}`, "")), active, (id, _value, done) => done(id));
+			const next = modes.find((mode) => mode === picked);
+			if (next && next !== active && (next !== "full" || await ctx.ui.confirm("Save full request pairs?",
+				"Requests can include secrets, code and images. Captures stay on disk until you delete them."))) {
+				change((config) => { config.debug = next; });
+			}
+		} else if (choice === "models") {
 			const keys = modelKeys(ctx, config.models);
 			// A long model ID pushes the value off the row, so the label carries the state too; the list keeps the item
 			// objects, which lets a toggle update its label.

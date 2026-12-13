@@ -3,6 +3,8 @@ import { join } from "node:path";
 
 export interface Config {
 	enabled: boolean;
+	debug?: "off" | "fingerprints" | "full";
+	debugModels?: "guarded" | "all";
 	/** Guarded models as `provider/model-id`. */
 	models: string[];
 	thresholdTokens: number;
@@ -27,13 +29,15 @@ const positive = (value: unknown): value is number => typeof value === "number" 
 
 export function parseConfig(value: unknown): Config | undefined {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-	const { enabled = DEFAULTS.enabled, models = [], thresholdTokens = DEFAULTS.thresholdTokens, fallback, cacheLifetimeSeconds } =
+	const { enabled = DEFAULTS.enabled, models = [], thresholdTokens = DEFAULTS.thresholdTokens, debug, debugModels, fallback, cacheLifetimeSeconds } =
 		value as Record<string, unknown>;
 	if (typeof enabled !== "boolean" || !positive(thresholdTokens)) return undefined;
 	if (!Array.isArray(models) || !models.every((key) => typeof key === "string" && splitModelKey(key))) return undefined;
 	if (fallback !== undefined && !(typeof fallback === "string" && splitModelKey(fallback))) return undefined;
 	if (cacheLifetimeSeconds !== undefined && !positive(cacheLifetimeSeconds)) return undefined;
-	return { enabled, models: [...new Set(models as string[])], thresholdTokens, fallback: fallback as string | undefined, cacheLifetimeSeconds };
+	if (debug !== undefined && debug !== "off" && debug !== "fingerprints" && debug !== "full") return undefined;
+	if (debugModels !== undefined && debugModels !== "guarded" && debugModels !== "all") return undefined;
+	return { enabled, ...(debug && { debug }), ...(debugModels && { debugModels }), models: [...new Set(models as string[])], thresholdTokens, fallback: fallback as string | undefined, cacheLifetimeSeconds };
 }
 
 /** A missing file means defaults; an unreadable or invalid one is an error, never silently replaced. */

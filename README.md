@@ -39,6 +39,9 @@ Run `/pi-cache-guard` (TUI only):
 | Guarded models | none | Models to ask about and to explain misses for, picked from the models available to you. Other models are never interrupted. |
 | Context threshold | 100k tokens | Ask only when the context is at least this large. Accepts `100000`, `100k`, `1.5m`. |
 | Fallback model | none | Adds "Switch to … and send" to the confirmation. |
+| Debug cache misses | off | Save fingerprints or full request pairs on a miss, independently of Guard. Full requires confirmation in the menu. |
+| Debug models | guarded | Limit debugging to guarded models or select all models, without adding confirmation prompts for them. |
+| Saved captures | | Count and size on disk. Select the row to see the directory. |
 | Cache lifetime | auto | Idle time after which the cache counts as lost: `auto`, 5 minutes or 1 hour. |
 
 `auto` uses the lifetime Pi knows for the model (its
@@ -112,6 +115,39 @@ Cache miss: 21,715 tokens rewritten ($0.22), 9,983 read
 The notice is read from the session log, costs no model call and is never sent
 to the model. It lists what changed, not what the provider's cache keyed on: a
 listed change may be harmless on a provider that caches around it.
+
+## Debugging a miss
+
+In `/pi-cache-guard`, set **Debug models** to **all** to investigate Codex
+without guarding it. Choose **fingerprints** first, or **full** if you need
+to inspect the exact payloads. The JSON settings are `debugModels`
+(`guarded` or `all`) and `debug` (`off`, `fingerprints` or `full`).
+
+Debugging compares consecutive requests seen in the running session. The
+first request establishes a baseline. A capture is saved only when more
+than 1,024 tokens of the smaller prompt were not read from cache and the
+session has reported cache activity. This is independent of the 20k notice
+threshold. No extra model calls are made.
+
+Look in `~/.pi/agent/cache-misses/` (under the active Pi agent directory).
+Each capture has a timestamped directory with `diagnostics.json`: session,
+timing, models, token counts, changed fields and keyed fingerprints.
+`firstChangedItem` is the zero-based index of the first changed or removed
+input item. A null value means no earlier item changed; appending new items
+is normal. Providers without an input, messages or contents array get a
+field comparison only. Fingerprints use an in-memory key, not plain hashes.
+
+**Full mode stores sensitive data.** It also saves `previous.json.gz` and
+`current.json.gz`, containing the prepared request bodies, including any
+secrets, source code and screenshots in them. Transport headers are not
+collected. The extension keeps the baseline in memory and writes private
+files only on misses. **Captures never expire or rotate.** Turning debugging
+off stops collection but does not remove files. Delete captures manually.
+
+These are Pi's `before_provider_request` payloads, not wire traces. Later
+extensions or the transport can still change them (e.g. Codex WebSocket
+continuation). Identical prefixes do not prove provider eviction. Providers
+that do not expose this hook cannot be captured.
 
 ## Limitations
 

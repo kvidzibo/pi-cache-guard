@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.0
+
+- Optional cache miss diagnostics for guarded or all models, with fingerprints or compressed request pairs. Captures stay until manually removed.
+
 ## 0.2.0
 
 - After a cache miss on a guarded model, a transcript notice names the cause: prompt sections,

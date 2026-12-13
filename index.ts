@@ -2,6 +2,7 @@ import { getPromptCacheTtlMs } from "@earendil-works/pi-ai";
 import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { type Config, formatTokens, loadConfig, modelKey, splitModelKey } from "./src/config.ts";
+import { registerDebug } from "./src/debug.ts";
 import { type CacheMiss, explainCacheMiss } from "./src/explain.ts";
 import { showMenu, visible } from "./src/menu.ts";
 import { predictMiss, VIRTUAL_MODEL_API } from "./src/predict.ts";
@@ -15,6 +16,7 @@ const lifetimeMs = (config: Config, model: Parameters<typeof getPromptCacheTtlMs
 const message = (error: unknown) => visible(`pi-cache-guard: ${error instanceof Error ? error.message : String(error)}`).replaceAll("\n", " ");
 
 export default function (pi: ExtensionAPI) {
+	registerDebug(pi, getAgentDir());
 	let reported: string | undefined;
 
 	pi.on("input", async (event, ctx) => {
