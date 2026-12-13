@@ -139,7 +139,9 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	const dir = join(home, "cache-misses");
 	const ctx = { model: guarded, sessionManager: { getSessionId: () => "example" } };
 	const request = async (input: string[], cacheRead: number) => {
+		await extension.handlers.get("turn_start")[0]();
 		await extension.handlers.get("before_provider_request")[0]({ payload: { input } }, ctx);
+		await extension.handlers.get("before_provider_request")[0]({ payload: { input, max_tokens: 1 } }, ctx);
 		await extension.handlers.get("message_end")[0]({ message: {
 			role: "assistant", timestamp: Date.now(), usage: { input: 5000 - cacheRead, cacheRead, cacheWrite: 0 },
 		} }, ctx);

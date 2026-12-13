@@ -98,8 +98,8 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 			{ id: "lifetime", label: "Cache lifetime", currentValue: lifetimeLabel(lifetime),
 				values: [...new Set([lifetimeLabel(lifetime), ...Object.keys(LIFETIMES)])],
 				description: "Idle time after which the cache counts as lost. auto: the lifetime Pi knows for the model, else 5 minutes." },
-			{ id: "debug", label: "Debug cache misses", currentValue: config.debug ?? "off", values: ["off", "fingerprints", "full"],
-				description: "Independent of Guard. Full saves both requests, including secrets and images. No automatic deletion." },
+			action("debug", "Debug cache misses", config.debug ?? "off",
+				"Independent of Guard. Full saves both requests, including secrets and images. No automatic deletion."),
 			{ id: "debugModels", label: "Debug models", currentValue: config.debugModels ?? "guarded", values: ["guarded", "all"],
 				description: "Capture misses for guarded models only or for all models." },
 			action("captures", "Saved captures", stats ? `${stats.count} (${(stats.bytes / 1024).toFixed(1)} KiB)` : "unavailable",
@@ -108,15 +108,20 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 			if (id === "enabled") change((config) => { config.enabled = value === "on"; });
 			else if (id === "lifetime") change((config) => { config.cacheLifetimeSeconds = value in LIFETIMES ? LIFETIMES[value] : lifetime; });
 			else if (id === "debugModels") change((config) => { config.debugModels = value === "all" ? "all" : "guarded"; });
-			else if (id === "debug" && value !== "full") change((config) => { config.debug = value === "fingerprints" ? value : "off"; });
 			else if (id !== "captures") done(id);
 		});
 		await saving;
 		if (choice === undefined || failed) return;
 		selected = choice;
 		if (choice === "debug") {
-			if (await ctx.ui.confirm("Save full request pairs?", "Requests can include secrets, code and images. Captures stay on disk until you delete them.")) {
-				change((config) => { config.debug = "full"; });
+			const modes = ["off", "fingerprints", "full"] as const;
+			const active = config.debug ?? "off";
+			const picked = await showList(ctx, open, "Debug cache misses", modes.map((mode) =>
+				action(mode, `${mode === active ? "(x)" : "( )"} ${mode}`, "")), active, (id, _value, done) => done(id));
+			const next = modes.find((mode) => mode === picked);
+			if (next && next !== active && (next !== "full" || await ctx.ui.confirm("Save full request pairs?",
+				"Requests can include secrets, code and images. Captures stay on disk until you delete them."))) {
+				change((config) => { config.debug = next; });
 			}
 		} else if (choice === "models") {
 			const keys = modelKeys(ctx, config.models);

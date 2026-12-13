@@ -17,7 +17,8 @@ export async function captureStats(agentDir: string) {
 			if (!dir.isDirectory()) continue;
 			const folder = join(path, dir.name);
 			const files = await readdir(folder, { withFileTypes: true });
-			if (!files.some((file) => file.isFile() && file.name === "diagnostics.json")) continue;
+			// An interrupted save can leave a private request body without diagnostics.
+			if (!files.some((file) => file.isFile())) continue;
 			count++;
 			for (const file of files) if (file.isFile()) bytes += (await stat(join(folder, file.name))).size;
 		}
@@ -81,7 +82,8 @@ export function registerDebug(pi: ExtensionAPI, agentDir: string) {
 	pi.on("turn_start", () => { pending = undefined; });
 	const warn = (ctx: ExtensionContext) => ctx.ui.notify("pi-cache-guard: could not capture cache diagnostics", "warning");
 	pi.on("before_provider_request", async (event, ctx) => {
-		pending = undefined;
+		// A warm replay can fire this hook mid-stream without its own message_end.
+		if (pending) return;
 		const config = await loadConfig(agentDir).catch(() => undefined);
 		if (!ctx.model || !config) return reset();
 		const model = modelKey(ctx.model);
