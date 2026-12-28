@@ -34,12 +34,14 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	// The loader's API stub cannot switch models; record the calls instead.
 	const switched: unknown[] = [];
 	let canSwitch = true;
+	result.runtime.getSettings = () => ({ compaction: { keepRecentTokens: 10 } });
 	result.runtime.setModel = async (model: unknown) => { switched.push(model); return canSwitch; };
 
 	const input = extension.handlers.get("input")[0];
 	const dialogs: { title: string; options: string[] }[] = [];
 	const notices: string[] = [];
 	let editor: string | undefined;
+	let history: string[] = [];
 	const send = async (pick: (options: string[]) => string | undefined, overrides: Record<string, unknown> = {}, event: Record<string, unknown> = {}) => {
 		editor = undefined;
 		const outcome = await input({ type: "input", text: "continue", source: "interactive", ...event }, {
@@ -48,11 +50,16 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 			model: guarded,
 			getContextUsage: () => ({ tokens: 143_000, contextWindow: 1_000_000, percent: 14.3 }),
 			// Twelve minutes idle against the five-minute default lifetime.
-			sessionManager: { getBranch: () => [{ type: "message", message: { role: "assistant", provider: guarded.provider, model: guarded.id, timestamp: Date.now() - 12 * 60_000, stopReason: "stop" } }] },
+			sessionManager: {
+				getBranch: () => [{ type: "message", message: { role: "assistant", provider: guarded.provider, model: guarded.id, timestamp: Date.now() - 12 * 60_000, stopReason: "stop" } }],
+				getLeafEntry: () => undefined,
+				buildSessionProjection: () => ({ entries: history.map((content) => ({ sourceEntry: { type: "message" }, messages: [{ role: "user", content }] })) }),
+			},
 			modelRegistry: { find: (provider: string, id: string) => provider === fallback.provider && id === fallback.id ? fallback : undefined },
 			ui: {
 				select: async (title: string, options: string[]) => { dialogs.push({ title, options }); return pick(options); },
 				notify: (text: string) => notices.push(text),
+				getEditorText: () => editor ?? "",
 				setEditorText: (text: string) => { editor = text; },
 			},
 			...overrides,
@@ -85,6 +92,43 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	assert.equal(editor, "continue");
 	assert.match(notices.pop()!, /cannot switch to anthropic\/claude-opus-5-5; prompt not sent/);
 	assert.equal(notices.length, 0);
+
+	// Compacting is offered first once there is history older than the part Pi keeps. The prompt waits for it, and
+	// one queued meanwhile stays behind.
+	history = ["old ".repeat(100), "recent ".repeat(100)];
+	const order: string[] = [];
+	let finish: { onComplete: () => void; onError: (error: Error) => void } | undefined;
+	let started = Promise.withResolvers<void>();
+	const offered = () => started.promise;
+	const compact = (options: typeof finish) => { finish = options; started.resolve(); };
+	const first = send((options) => options[0], { compact }).then((outcome) => order.push(`first ${outcome}`));
+	await Promise.race([first, offered()]);
+	assert.deepEqual(dialogs.at(-1)!.options, ["Compact and send", "Send anyway", "Switch to anthropic/claude-opus-5-5 and send", "Cancel"]);
+	// Pi takes extra asynchronous steps to start the first queued prompt; a later one must not overtake it.
+	const second = send(never).then(async (outcome) => {
+		for (let step = 0; step < 20; step++) await undefined;
+		order.push(`second ${outcome}`);
+	});
+	const third = send(never).then((outcome) => order.push(`third ${outcome}`));
+	await new Promise(setImmediate);
+	assert.deepEqual(order, []);
+	finish!.onComplete();
+	await Promise.all([first, second, third]);
+	assert.deepEqual([order, editor], [["first continue", "second continue", "third continue"], undefined]);
+	assert.equal(extension.handlers.has("agent_start"), false);
+
+	// A failed compaction must not send the prompt or one queued meanwhile, nor overwrite what was typed meanwhile.
+	started = Promise.withResolvers<void>();
+	const failed = send((options) => options[0], { compact });
+	await Promise.race([failed, offered()]);
+	const held = send(never, {}, { text: "queued" });
+	const heldLater = send(never, {}, { text: "queued later" });
+	editor = "typed";
+	finish!.onError(new Error("Compaction cancelled"));
+	assert.deepEqual(await Promise.all([failed, held, heldLater]), ["handled", "handled", "handled"]);
+	assert.equal(editor, "typed\n\ncontinue\n\nqueued\n\nqueued later");
+	assert.match(notices.pop()!, /Compaction cancelled; prompt not sent/);
+	history = [];
 
 	// No dialog: small context, unknown context, another model, a warm cache, no UI, a running agent, extension prompts.
 	assert.equal(await send(never, { getContextUsage: () => ({ tokens: 99_999 }) }), "continue");

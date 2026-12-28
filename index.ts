@@ -1,6 +1,8 @@
+import { setImmediate } from "node:timers/promises";
 import { getPromptCacheTtlMs } from "@earendil-works/pi-ai";
-import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
+import { canCompact, createCompactor } from "./src/compact.ts";
 import { type Config, formatTokens, loadConfig, modelKey, splitModelKey } from "./src/config.ts";
 import { registerDebug } from "./src/debug.ts";
 import { type CacheMiss, explainCacheMiss } from "./src/explain.ts";
@@ -9,17 +11,35 @@ import { predictMiss, VIRTUAL_MODEL_API } from "./src/predict.ts";
 
 /** Used when neither the config nor Pi's model catalog gives a lifetime; the shortest common provider default. */
 const DEFAULT_LIFETIME_MS = 300_000;
+const COMPACT = "Compact and send";
 const SEND = "Send anyway";
 const CANCEL = "Cancel";
 const lifetimeMs = (config: Config, model: Parameters<typeof getPromptCacheTtlMs>[0] | undefined) =>
 	config.cacheLifetimeSeconds !== undefined ? config.cacheLifetimeSeconds * 1000 : (model && getPromptCacheTtlMs(model)) ?? DEFAULT_LIFETIME_MS;
 const message = (error: unknown) => visible(`pi-cache-guard: ${error instanceof Error ? error.message : String(error)}`).replaceAll("\n", " ");
 
+/** Gives a prompt back instead of dropping it, below anything already there. */
+function returnToEditor(ctx: ExtensionContext, text: string) {
+	const present = ctx.ui.getEditorText();
+	ctx.ui.setEditorText(present ? `${present}\n\n${text}` : text);
+}
+
 export default function (pi: ExtensionAPI) {
 	registerDebug(pi, getAgentDir());
+	const compactor = createCompactor(pi);
 	let reported: string | undefined;
 
 	pi.on("input", async (event, ctx) => {
+		const compacted = await compactor.hold(ctx);
+		// A prompt queued during a successful compaction follows the one that asked for it, without a check of its own
+		// that could let a later one overtake it.
+		if (compacted) return;
+		if (compacted === false && event.source !== "extension") {
+			// The prompt that asked goes back to the editor first.
+			await setImmediate();
+			returnToEditor(ctx, event.text);
+			return { action: "handled" };
+		}
 		// Extension messages cannot be handed back to the user, and a prompt that arrives while the agent runs follows a
 		// request that has just used the cache.
 		if (event.source === "extension" || !ctx.isIdle() || !ctx.hasUI || !ctx.model) return;
@@ -45,11 +65,20 @@ export default function (pi: ExtensionAPI) {
 		const switchTo = fallback && `Switch to ${visible(fallback)} and send`;
 		const choice = await ctx.ui.select(
 			visible(`Cache guard: this request is likely to miss the prompt cache\n${current} · ${formatTokens(tokens)} tokens of context · ${reason}`),
-			[SEND, ...(switchTo ? [switchTo] : []), CANCEL],
+			[...(canCompact(pi, ctx) ? [COMPACT] : []), SEND, ...(switchTo ? [switchTo] : []), CANCEL],
 			{ blockedKind: "permission" },
 		);
 		if (choice === SEND) return;
-		// Another prompt may have started a run while this dialog was open; do not change its model.
+		// Another prompt may have started a run while this dialog was open; compacting would abort it.
+		if (choice === COMPACT && ctx.isIdle()) {
+			try {
+				await compactor.compact(ctx);
+				return;
+			} catch (error) {
+				ctx.ui.notify(`${message(error)}; prompt not sent`, "error");
+			}
+		}
+		// Nor change the model of such a run.
 		if (fallback && choice === switchTo && ctx.isIdle()) {
 			const key = splitModelKey(fallback);
 			const model = key && ctx.modelRegistry.find(key.provider, key.id);
@@ -62,8 +91,7 @@ export default function (pi: ExtensionAPI) {
 			if (switched) return;
 			ctx.ui.notify(visible(`pi-cache-guard: cannot switch to ${fallback}; prompt not sent`), "error");
 		}
-		// Give the prompt back instead of dropping it.
-		ctx.ui.setEditorText(event.text);
+		returnToEditor(ctx, event.text);
 		return { action: "handled" };
 	});
 
