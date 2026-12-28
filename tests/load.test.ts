@@ -80,6 +80,13 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	assert.equal(await send((options) => options[1]), "continue");
 	assert.deepEqual([switched, editor], [[fallback], undefined]);
 
+	// Several fallbacks are offered in order, without the current model.
+	configure({ models: ["anthropic/claude-fable-5-2"], fallback: ["openai/other", "anthropic/claude-fable-5-2", "anthropic/claude-opus-5-5"] });
+	assert.equal(await send((options) => options[2]), "continue");
+	assert.deepEqual(dialogs.at(-1)!.options, ["Send anyway", "Switch to openai/other and send", "Switch to anthropic/claude-opus-5-5 and send", "Cancel"]);
+	assert.deepEqual(switched, [fallback, fallback]);
+	configure({ models: ["anthropic/claude-fable-5-2"], fallback: "anthropic/claude-opus-5-5" });
+
 	// Cancel and Escape return the prompt to the editor.
 	assert.equal(await send((options) => options[2]), "handled");
 	assert.equal(editor, "continue");
@@ -243,7 +250,7 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 
 	configure({ models: ["anthropic/claude-fable-5-2"] });
 	await menu([toggleGuard(() => configure({ models: ["anthropic/claude-opus-5-5"], thresholdTokens: 50_000 }))]);
-	assert.deepEqual(JSON.parse(saved()), { enabled: false, models: ["anthropic/claude-opus-5-5"], thresholdTokens: 50_000 });
+	assert.deepEqual(JSON.parse(saved()), { enabled: false, models: ["anthropic/claude-opus-5-5"], thresholdTokens: 50_000, fallback: [] });
 
 	// The pickers show the saved state in the label, which stays visible when a long model ID clips the value.
 	await menu([
@@ -256,14 +263,16 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 		},
 		(list) => { list.handleInput(DOWN); list.handleInput(DOWN); list.handleInput(ENTER); },
 		(list) => {
-			assert.match(text(list), /\(x\) None[^]*\( \) anthropic\/claude-opus-5-5/);
-			list.handleInput(DOWN);
+			assert.match(text(list), /\[ \] anthropic\/claude-fable-5-2 \(current\)[^]*\[ \] anthropic\/claude-opus-5-5/);
+			list.handleInput(ENTER);
 			list.handleInput(DOWN);
 			list.handleInput(ENTER);
+			assert.match(text(list), /\[x\] anthropic\/claude-opus-5-5/);
+			list.handleInput(ESCAPE);
 		},
 		(list) => list.handleInput(ESCAPE),
 	]);
-	assert.deepEqual(JSON.parse(saved()), { enabled: false, models: [], thresholdTokens: 50_000, fallback: "anthropic/claude-opus-5-5" });
+	assert.deepEqual(JSON.parse(saved()), { enabled: false, models: [], thresholdTokens: 50_000, fallback: ["anthropic/claude-fable-5-2", "anthropic/claude-opus-5-5"] });
 
 	// A failed save closes the menu instead of showing a change that was lost.
 	await menu([(list) => { configure("edited by hand, not json"); list.handleInput(ENTER); }]);

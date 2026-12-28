@@ -8,13 +8,13 @@ export interface Config {
 	/** Guarded models as `provider/model-id`. */
 	models: string[];
 	thresholdTokens: number;
-	/** Model offered instead of a cache miss, as `provider/model-id`. */
-	fallback?: string;
+	/** Models offered instead of a cache miss, as `provider/model-id`, in dialog order. The file may hold a single string. */
+	fallback: string[];
 	/** Overrides the cache lifetime Pi knows for the model. */
 	cacheLifetimeSeconds?: number;
 }
 
-export const DEFAULTS: Config = { enabled: true, models: [], thresholdTokens: 100_000 };
+export const DEFAULTS: Config = { enabled: true, models: [], thresholdTokens: 100_000, fallback: [] };
 
 export const configPath = (agentDir: string) => join(agentDir, "pi-cache-guard.json");
 export const modelKey = (model: { provider: string; id: string }) => `${model.provider}/${model.id}`;
@@ -27,17 +27,20 @@ export function splitModelKey(key: string): { provider: string; id: string } | u
 
 const positive = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
 
+const isModelKeys = (value: unknown): value is string[] =>
+	Array.isArray(value) && value.every((key) => typeof key === "string" && splitModelKey(key));
+
 export function parseConfig(value: unknown): Config | undefined {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-	const { enabled = DEFAULTS.enabled, models = [], thresholdTokens = DEFAULTS.thresholdTokens, debug, debugModels, fallback, cacheLifetimeSeconds } =
+	const { enabled = DEFAULTS.enabled, models = [], thresholdTokens = DEFAULTS.thresholdTokens, debug, debugModels, fallback = [], cacheLifetimeSeconds } =
 		value as Record<string, unknown>;
 	if (typeof enabled !== "boolean" || !positive(thresholdTokens)) return undefined;
-	if (!Array.isArray(models) || !models.every((key) => typeof key === "string" && splitModelKey(key))) return undefined;
-	if (fallback !== undefined && !(typeof fallback === "string" && splitModelKey(fallback))) return undefined;
+	const fallbacks = typeof fallback === "string" ? [fallback] : fallback;
+	if (!isModelKeys(models) || !isModelKeys(fallbacks)) return undefined;
 	if (cacheLifetimeSeconds !== undefined && !positive(cacheLifetimeSeconds)) return undefined;
 	if (debug !== undefined && debug !== "off" && debug !== "fingerprints" && debug !== "full") return undefined;
 	if (debugModels !== undefined && debugModels !== "guarded" && debugModels !== "all") return undefined;
-	return { enabled, ...(debug && { debug }), ...(debugModels && { debugModels }), models: [...new Set(models as string[])], thresholdTokens, fallback: fallback as string | undefined, cacheLifetimeSeconds };
+	return { enabled, ...(debug && { debug }), ...(debugModels && { debugModels }), models: [...new Set(models)], thresholdTokens, fallback: [...new Set(fallbacks)], cacheLifetimeSeconds };
 }
 
 /** A missing file means defaults; an unreadable or invalid one is an error, never silently replaced. */

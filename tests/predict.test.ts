@@ -66,7 +66,7 @@ test("token counts and config", () => {
 	assert.deepEqual(["100k", "100000", "1.5m", " 100,000 ", "250 K"].map(parseTokens), [100_000, 100_000, 1_500_000, 100_000, 250_000]);
 	assert.deepEqual(["", "0", "k", "-5", "1e5", "ten", "9".repeat(309)].map(parseTokens), Array(7).fill(undefined));
 	assert.deepEqual([999, 100_000, 150_500, 1_500_000].map(formatTokens), ["999", "100k", "150.5k", "1.5m"]);
-	assert.deepEqual(parseConfig({}), { enabled: true, models: [], thresholdTokens: 100_000, fallback: undefined, cacheLifetimeSeconds: undefined });
+	assert.deepEqual(parseConfig({}), { enabled: true, models: [], thresholdTokens: 100_000, fallback: [], cacheLifetimeSeconds: undefined });
 	assert.deepEqual(parseConfig({ models: ["a/b", "a/b", "openrouter/x/y"] })?.models, ["a/b", "openrouter/x/y"]);
 	for (const bad of [null, [], { enabled: "yes" }, { models: ["no-provider"] }, { thresholdTokens: 0 }, { fallback: "x" }, { cacheLifetimeSeconds: -1 }]) {
 		assert.equal(parseConfig(bad), undefined);

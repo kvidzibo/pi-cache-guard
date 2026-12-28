@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0
+
+- Several fallback models: the confirmation offers a switch to each. `fallback` in the config file is now a list; a single model still works.
+
 ## 0.4.0
 
 - The confirmation offers "Compact and send": it compacts the conversation, then sends the prompt.

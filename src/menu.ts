@@ -93,8 +93,8 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 				"Models to ask about. Other models are never interrupted."),
 			action("threshold", "Context threshold", `${formatTokens(config.thresholdTokens)} tokens`,
 				"Ask only when the context is at least this large."),
-			action("fallback", "Fallback model", config.fallback ?? NONE,
-				"Offered in the dialog as a model to switch to before sending."),
+			action("fallback", "Fallback models", config.fallback.length ? config.fallback.join(", ") : NONE,
+				"Offered in the dialog as models to switch to before sending."),
 			{ id: "lifetime", label: "Cache lifetime", currentValue: lifetimeLabel(lifetime),
 				values: [...new Set([lifetimeLabel(lifetime), ...Object.keys(LIFETIMES)])],
 				description: "Idle time after which the cache counts as lost. auto: the lifetime Pi knows for the model, else 5 minutes." },
@@ -123,26 +123,24 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 				"Requests can include secrets, code and images. Captures stay on disk until you delete them."))) {
 				change((config) => { config.debug = next; });
 			}
-		} else if (choice === "models") {
-			const keys = modelKeys(ctx, config.models);
+		} else if (choice === "models" || choice === "fallback") {
+			const [title, on] = choice === "models" ? ["Guarded models", "guarded"] : ["Fallback models", "offered"];
+			const keys = modelKeys(ctx, config[choice]);
 			// A long model ID pushes the value off the row, so the label carries the state too; the list keeps the item
 			// objects, which lets a toggle update its label.
-			const label = (key: string) => `${config.models.includes(key) ? "[x]" : "[ ]"} ${marked(key)}`;
+			const label = (key: string) => `${config[choice].includes(key) ? "[x]" : "[ ]"} ${marked(key)}`;
 			const items = keys.map((key): SettingItem => ({
-				id: key, label: label(key), currentValue: config.models.includes(key) ? "guarded" : "off", values: ["guarded", "off"],
+				id: key, label: label(key), currentValue: config[choice].includes(key) ? on : "off", values: [on, "off"],
 				description: marked(key),
 			}));
-			await showList(ctx, open, "Guarded models", items, keys.find((key) => config.models.includes(key)) ?? current, (id, value) => {
-				change((config) => { config.models = [...config.models.filter((key) => key !== id), ...(value === "guarded" ? [id] : [])].sort(); });
+			await showList(ctx, open, title, items, keys.find((key) => config[choice].includes(key)) ?? current, (id, value) => {
+				change((config) => {
+					const next = [...config[choice].filter((key) => key !== id), ...(value === on ? [id] : [])];
+					// Fallbacks keep the order they were picked in: the dialog lists them that way.
+					config[choice] = choice === "models" ? next.sort() : next;
+				});
 				items.find((item) => item.id === id)!.label = label(id);
 			}, true);
-		} else if (choice === "fallback") {
-			const keys = modelKeys(ctx, config.fallback ? [config.fallback] : []);
-			// As above, the label carries the state.
-			const picked = await showList(ctx, open, "Fallback model", [NONE, ...keys].map((key) =>
-				action(key, `${key === (config.fallback ?? NONE) ? "(x)" : "( )"} ${key === NONE ? "None" : marked(key)}`, "", key === NONE ? undefined : marked(key))),
-			config.fallback ?? NONE, (id, _value, done) => done(id), true);
-			if (picked !== undefined) change((config) => { config.fallback = picked === NONE ? undefined : picked; });
 		} else {
 			const input = await ctx.ui.input("Context threshold in tokens, e.g. 100k", formatTokens(config.thresholdTokens));
 			const tokens = input?.trim() ? parseTokens(input) : undefined;
