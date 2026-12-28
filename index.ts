@@ -6,7 +6,7 @@ import { canCompact, createCompactor } from "./src/compact.ts";
 import { type Config, formatTokens, loadConfig, modelKey, splitModelKey } from "./src/config.ts";
 import { registerDebug } from "./src/debug.ts";
 import { type CacheMiss, explainCacheMiss } from "./src/explain.ts";
-import { cause, log } from "./src/log.ts";
+import { cause, errorType, log } from "./src/log.ts";
 import { showMenu, visible } from "./src/menu.ts";
 import { predictMiss, VIRTUAL_MODEL_API } from "./src/predict.ts";
 
@@ -36,7 +36,7 @@ export default function (pi: ExtensionAPI) {
 		// that could let a later one overtake it.
 		if (compacted) return;
 		if (compacted === false && event.source !== "extension") {
-			log(ctx, "queued prompt returned", { reason: "compaction failed" });
+			log(ctx, "queued prompt returned", { reason: "compaction did not finish" });
 			// The prompt that asked goes back to the editor first.
 			await setImmediate();
 			returnToEditor(ctx, event.text);
@@ -87,7 +87,8 @@ export default function (pi: ExtensionAPI) {
 				log(ctx, "compacted");
 				return;
 			} catch (error) {
-				log(ctx, "compaction failed", { error: cause(error) });
+				const cancelled = error instanceof Error && error.message === "Compaction cancelled";
+				log(ctx, cancelled ? "compaction cancelled" : "compaction failed", cancelled ? {} : errorType(error));
 				ctx.ui.notify(`${message(error)}; prompt not sent`, "error");
 			}
 		}

@@ -160,11 +160,12 @@ that do not expose this hook cannot be captured.
 
 ## Log
 
-`~/.local/state/pi-cache-guard/guard.jsonl` (or under `XDG_STATE_HOME`) says
-why the guard did or did not ask, one JSON object per line: each decision on a
+`~/.local/state/pi-cache-guard/guard-YYYY-MM.jsonl` (or under `XDG_STATE_HOME`)
+says why the guard did or did not ask, one JSON object per line: each decision on a
 guarded model with its inputs, your answer and its result, cache misses,
-settings changes and failures with their cause. Prompt text is never logged.
-At 1 MB the file moves to `guard.jsonl.1`, replacing the older one.
+settings changes and failures with their cause. Prompt text is never logged:
+errors that could quote it are reduced to their type, code and HTTP status. The
+last three monthly files are kept.
 
 ```json
 {"time":"2026-01-05T10:00:00.000Z","session":"…","event":"not asked","reason":"below threshold","model":"anthropic/claude-fable-5-2","tokens":42154,"threshold":100000,"lifetimeSeconds":300}

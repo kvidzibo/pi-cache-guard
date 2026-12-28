@@ -71,7 +71,7 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 		return outcome?.action ?? "continue";
 	};
 	const never = () => assert.fail("no dialog expected");
-	const logged = () => readFileSync(join(home, "pi-cache-guard", "guard.jsonl"), "utf8").trimEnd().split("\n").map((line) => JSON.parse(line));
+	const logged = () => readFileSync(join(home, "pi-cache-guard", readdirSync(join(home, "pi-cache-guard")).at(-1)!), "utf8").trimEnd().split("\n").map((line) => JSON.parse(line));
 
 	// Nothing is guarded until models are chosen.
 	assert.equal(await send(never), "continue");
@@ -145,10 +145,13 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	const held = send(never, {}, { text: "queued" });
 	const heldLater = send(never, {}, { text: "queued later" });
 	editor = "typed";
-	finish!.onError(new Error("Compaction cancelled"));
+	finish!.onError(new Error('400 invalid content: "private words"'));
 	assert.deepEqual(await Promise.all([failed, held, heldLater]), ["handled", "handled", "handled"]);
 	assert.equal(editor, "typed\n\ncontinue\n\nqueued\n\nqueued later");
-	assert.match(notices.pop()!, /Compaction cancelled; prompt not sent/);
+	const { error, status } = logged().find((entry) => entry.event === "compaction failed");
+	assert.deepEqual([error, status], ["Error", 400]);
+	assert.doesNotMatch(JSON.stringify(logged()), /private|queued later/);
+	assert.match(notices.pop()!, /400 invalid content.*; prompt not sent/);
 	history = [];
 
 	// No dialog: small context, unknown context, another model, a warm cache, no UI, a running agent, extension prompts.

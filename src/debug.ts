@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { gzip } from "node:zlib";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Config, loadConfig, modelKey } from "./config.ts";
-import { cause, log } from "./log.ts";
+import { errorType, log } from "./log.ts";
 
 const compress = promisify(gzip);
 const directory = (agentDir: string) => join(agentDir, "cache-misses");
@@ -82,7 +82,7 @@ export function registerDebug(pi: ExtensionAPI, agentDir: string) {
 	pi.on("session_compact", reset);
 	pi.on("turn_start", () => { pending = undefined; });
 	const warn = (ctx: ExtensionContext, error: unknown) => {
-		log(ctx, "capture failed", { error: cause(error) });
+		log(ctx, "capture failed", errorType(error));
 		ctx.ui.notify("pi-cache-guard: could not capture cache diagnostics", "warning");
 	};
 	pi.on("before_provider_request", async (event, ctx) => {
