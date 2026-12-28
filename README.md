@@ -3,8 +3,8 @@
 Asks before a large request on an expensive model misses the prompt cache in
 [Pi](https://pi.dev). Coming back to a 150k-token conversation after the cache
 has expired re-bills the whole context at the full input price; the guard stops
-the prompt first and lets you send it anyway, switch to a cheaper model, or
-cancel. When a request on a guarded model misses the cache anyway, a transcript
+the prompt first and lets you compact the conversation, send it anyway, switch
+to a cheaper model, or cancel. When a request on a guarded model misses the cache anyway, a transcript
 notice says why.
 
 [GitHub](https://github.com/kvidzibo/pi-cache-guard)
@@ -13,7 +13,8 @@ notice says why.
 Cache guard: this request is likely to miss the prompt cache
 anthropic/claude-fable-5-2 · 143k tokens of context · idle for 12m, cache lifetime 5m
 
-→ Send anyway
+→ Compact and send
+  Send anyway
   Switch to anthropic/claude-opus-5-5 and send
   Cancel
 ```
@@ -80,6 +81,13 @@ Only when all of these hold for a prompt you send while Pi is idle:
   - the conversation was compacted,
   - earlier context was edited, or
   - there is no completed response at all.
+
+"Compact and send" runs Pi's compaction, as `/compact` does, then sends the
+prompt with its images. Once the cache is lost this is usually cheaper than
+resending everything, but the summary drops detail. It is offered only when
+there is history older than the recent part Pi keeps. If compaction fails or
+you cancel it, the prompt and any queued meanwhile go back to the editor
+unsent.
 
 "Switch to … and send" changes the session model, exactly like `/model`, and
 sends the prompt. The fallback model starts with a cache miss of its own, at

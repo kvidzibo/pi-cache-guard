@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.0
+
+- The confirmation offers "Compact and send": it compacts the conversation, then sends the prompt.
+
 ## 0.3.0
 
 - Optional cache miss diagnostics for guarded or all models, with fingerprints or compressed request pairs. Captures stay until manually removed.
