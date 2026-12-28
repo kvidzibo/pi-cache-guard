@@ -27,8 +27,9 @@ export function splitModelKey(key: string): { provider: string; id: string } | u
 
 const positive = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
 
+/** Control characters are dropped on display, which would make two different keys look the same. */
 const isModelKeys = (value: unknown): value is string[] =>
-	Array.isArray(value) && value.every((key) => typeof key === "string" && splitModelKey(key));
+	Array.isArray(value) && value.every((key) => typeof key === "string" && splitModelKey(key) && !/[\u0000-\u001f\u007f-\u009f]/.test(key));
 
 export function parseConfig(value: unknown): Config | undefined {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
