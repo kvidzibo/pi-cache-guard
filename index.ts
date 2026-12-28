@@ -61,11 +61,10 @@ export default function (pi: ExtensionAPI) {
 		if (!reason) return;
 
 		// Switching misses the cache too, but at the fallback model's price.
-		const fallback = config.fallback && config.fallback !== current ? config.fallback : undefined;
-		const switchTo = fallback && `Switch to ${visible(fallback)} and send`;
+		const switches = new Map(config.fallback.filter((key) => key !== current).map((key) => [`Switch to ${visible(key)} and send`, key]));
 		const choice = await ctx.ui.select(
 			visible(`Cache guard: this request is likely to miss the prompt cache\n${current} · ${formatTokens(tokens)} tokens of context · ${reason}`),
-			[...(canCompact(pi, ctx) ? [COMPACT] : []), SEND, ...(switchTo ? [switchTo] : []), CANCEL],
+			[...(canCompact(pi, ctx) ? [COMPACT] : []), SEND, ...switches.keys(), CANCEL],
 			{ blockedKind: "permission" },
 		);
 		if (choice === SEND) return;
@@ -79,7 +78,8 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 		// Nor change the model of such a run.
-		if (fallback && choice === switchTo && ctx.isIdle()) {
+		const fallback = choice && switches.get(choice);
+		if (fallback && ctx.isIdle()) {
 			const key = splitModelKey(fallback);
 			const model = key && ctx.modelRegistry.find(key.provider, key.id);
 			let switched = false;
@@ -129,7 +129,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("pi-cache-guard", {
-		description: "Choose guarded models, the context threshold and the fallback model",
+		description: "Choose guarded models, the context threshold and fallback models",
 		handler: async (_args, ctx) => {
 			if (ctx.mode !== "tui") {
 				if (ctx.hasUI) ctx.ui.notify("/pi-cache-guard requires TUI mode", "warning");

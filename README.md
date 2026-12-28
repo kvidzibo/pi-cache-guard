@@ -16,6 +16,7 @@ anthropic/claude-fable-5-2 · 143k tokens of context · idle for 12m, cache life
 → Compact and send
   Send anyway
   Switch to anthropic/claude-opus-5-5 and send
+  Switch to anthropic/claude-sonnet-5-6 and send
   Cancel
 ```
 
@@ -39,7 +40,7 @@ Run `/pi-cache-guard` (TUI only):
 | Guard | on | Turns the confirmation and the miss notice on or off. |
 | Guarded models | none | Models to ask about and to explain misses for, picked from the models available to you. Other models are never interrupted. |
 | Context threshold | 100k tokens | Ask only when the context is at least this large. Accepts `100000`, `100k`, `1.5m`. |
-| Fallback model | none | Adds "Switch to … and send" to the confirmation. |
+| Fallback models | none | Each adds "Switch to … and send" to the confirmation, in the order you picked them. |
 | Debug cache misses | off | Save fingerprints or full request pairs on a miss, independently of Guard. Full requires confirmation in the menu. |
 | Debug models | guarded | Limit debugging to guarded models or select all models, without adding confirmation prompts for them. |
 | Saved captures | | Count and size on disk. Select the row to see the directory. |
@@ -59,7 +60,7 @@ folder (`~/.pi/agent/` by default) and apply to the next prompt without
   "enabled": true,
   "models": ["anthropic/claude-fable-5-2"],
   "thresholdTokens": 100000,
-  "fallback": "anthropic/claude-opus-5-5",
+  "fallback": ["anthropic/claude-opus-5-5", "anthropic/claude-sonnet-5-6"],
   "cacheLifetimeSeconds": 3600
 }
 ```
@@ -90,7 +91,7 @@ you cancel it, the prompt and any queued meanwhile go back to the editor
 unsent.
 
 "Switch to … and send" changes the session model, exactly like `/model`, and
-sends the prompt. The fallback model starts with a cache miss of its own, at
+sends the prompt. A fallback model starts with a cache miss of its own, at
 its own price. "Cancel" and Escape put the prompt back in the editor; attached
 images are not restored.
 
