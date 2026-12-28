@@ -158,6 +158,21 @@ extensions or the transport can still change them (e.g. Codex WebSocket
 continuation). Identical prefixes do not prove provider eviction. Providers
 that do not expose this hook cannot be captured.
 
+## Log
+
+`~/.local/state/pi-cache-guard/guard.jsonl` (or under `XDG_STATE_HOME`) says
+why the guard did or did not ask, one JSON object per line: each decision on a
+guarded model with its inputs, your answer and its result, cache misses,
+settings changes and failures with their cause. Prompt text is never logged.
+At 1 MB the file moves to `guard.jsonl.1`, replacing the older one.
+
+```json
+{"time":"2026-01-05T10:00:00.000Z","session":"…","event":"not asked","reason":"below threshold","model":"anthropic/claude-fable-5-2","tokens":42154,"threshold":100000,"lifetimeSeconds":300}
+```
+
+Not logged: prompts on other models, and those the guard never checks (see
+below).
+
 ## Limitations
 
 - It is a prediction from session history. The provider reports the real cache

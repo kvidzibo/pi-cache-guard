@@ -2,6 +2,7 @@ import { DynamicBorder, getSettingsListTheme, type ExtensionCommandContext } fro
 import { Container, type SettingItem, SettingsList, Text } from "@earendil-works/pi-tui";
 import { type Config, DEFAULTS, formatTokens, loadConfig, modelKey, parseTokens, saveConfig } from "./config.ts";
 import { captureStats } from "./debug.ts";
+import { cause, log } from "./log.ts";
 
 /** Model names and config values are shown in dialogs; drop terminal control characters, keep tabs and newlines. */
 export const visible = (text: string) => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
@@ -55,7 +56,10 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 		// The file may have been repaired while the question was open.
 		const repaired = await loadConfig(agentDir).catch(() => undefined);
 		config = repaired ?? { ...DEFAULTS };
-		if (!repaired) await saveConfig(agentDir, config);
+		if (!repaired) {
+			await saveConfig(agentDir, config);
+			log(ctx, "settings reset", { error: cause(error) });
+		}
 	}
 	// Each change is applied to the file as it is now, so a menu open in another session keeps its changes, and a file
 	// that became invalid meanwhile is not overwritten. Saves run in order and report their own failures: nothing
@@ -67,10 +71,14 @@ export async function showMenu(ctx: ExtensionCommandContext, agentDir: string): 
 		apply(config);
 		saving = saving.then(async () => {
 			const latest = await loadConfig(agentDir);
+			const before: Config = { ...latest };
 			apply(latest);
 			await saveConfig(agentDir, latest);
+			const changed = (Object.keys({ ...before, ...latest }) as (keyof Config)[]).filter((key) => before[key] !== latest[key]);
+			log(ctx, "settings changed", Object.fromEntries(changed.map((key) => [key, { from: before[key] ?? null, to: latest[key] ?? null }])));
 			config = latest;
 		}).catch((error) => {
+			log(ctx, "settings not saved", { error: cause(error) });
 			if (!failed) ctx.ui.notify(visible(`pi-cache-guard: not saved, menu closed: ${error instanceof Error ? error.message : String(error)}`), "error");
 			failed = true;
 			open.close?.();
