@@ -104,7 +104,11 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	const first = send((options) => options[0], { compact }).then((outcome) => order.push(`first ${outcome}`));
 	await Promise.race([first, offered()]);
 	assert.deepEqual(dialogs.at(-1)!.options, ["Compact and send", "Send anyway", "Switch to anthropic/claude-opus-5-5 and send", "Cancel"]);
-	const second = send(never).then((outcome) => order.push(`second ${outcome}`));
+	// Pi takes extra asynchronous steps to start the first queued prompt; a later one must not overtake it.
+	const second = send(never).then(async (outcome) => {
+		for (let step = 0; step < 20; step++) await undefined;
+		order.push(`second ${outcome}`);
+	});
 	const third = send(never).then((outcome) => order.push(`third ${outcome}`));
 	await new Promise(setImmediate);
 	assert.deepEqual(order, []);
