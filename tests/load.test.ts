@@ -98,26 +98,31 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	history = ["old ".repeat(100), "recent ".repeat(100)];
 	const order: string[] = [];
 	let finish: { onComplete: () => void; onError: (error: Error) => void } | undefined;
-	const compact = (options: typeof finish) => { finish = options; };
+	let started = Promise.withResolvers<void>();
+	const offered = () => started.promise;
+	const compact = (options: typeof finish) => { finish = options; started.resolve(); };
 	const first = send((options) => options[0], { compact }).then((outcome) => order.push(`first ${outcome}`));
-	while (!finish) await new Promise(setImmediate);
+	await Promise.race([first, offered()]);
 	assert.deepEqual(dialogs.at(-1)!.options, ["Compact and send", "Send anyway", "Switch to anthropic/claude-opus-5-5 and send", "Cancel"]);
 	const second = send(never).then((outcome) => order.push(`second ${outcome}`));
+	const third = send(never).then((outcome) => order.push(`third ${outcome}`));
 	await new Promise(setImmediate);
 	assert.deepEqual(order, []);
-	finish.onComplete();
-	await Promise.all([first, second]);
-	assert.deepEqual([order, editor], [["first continue", "second continue"], undefined]);
+	finish!.onComplete();
+	await Promise.all([first, second, third]);
+	assert.deepEqual([order, editor], [["first continue", "second continue", "third continue"], undefined]);
+	assert.equal(extension.handlers.has("agent_start"), false);
 
 	// A failed compaction must not send the prompt or one queued meanwhile, nor overwrite what was typed meanwhile.
-	finish = undefined;
+	started = Promise.withResolvers<void>();
 	const failed = send((options) => options[0], { compact });
-	while (!finish) await new Promise(setImmediate);
+	await Promise.race([failed, offered()]);
 	const held = send(never, {}, { text: "queued" });
+	const heldLater = send(never, {}, { text: "queued later" });
 	editor = "typed";
-	finish.onError(new Error("Compaction cancelled"));
-	assert.deepEqual(await Promise.all([failed, held]), ["handled", "handled"]);
-	assert.equal(editor, "typed\n\ncontinue\n\nqueued");
+	finish!.onError(new Error("Compaction cancelled"));
+	assert.deepEqual(await Promise.all([failed, held, heldLater]), ["handled", "handled", "handled"]);
+	assert.equal(editor, "typed\n\ncontinue\n\nqueued\n\nqueued later");
 	assert.match(notices.pop()!, /Compaction cancelled; prompt not sent/);
 	history = [];
 
