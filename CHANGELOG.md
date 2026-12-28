@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0
+
+- A log in `~/.local/state/pi-cache-guard/` records why the guard did or did not ask, your answers, settings changes and failures.
+
 ## 0.5.0
 
 - Several fallback models: the confirmation offers a switch to each. `fallback` in the config file is now a list; a single model still works.

@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { gzip } from "node:zlib";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type Config, loadConfig, modelKey } from "./config.ts";
+import { errorType, log } from "./log.ts";
 
 const compress = promisify(gzip);
 const directory = (agentDir: string) => join(agentDir, "cache-misses");
@@ -80,7 +81,10 @@ export function registerDebug(pi: ExtensionAPI, agentDir: string) {
 	pi.on("session_tree", reset);
 	pi.on("session_compact", reset);
 	pi.on("turn_start", () => { pending = undefined; });
-	const warn = (ctx: ExtensionContext) => ctx.ui.notify("pi-cache-guard: could not capture cache diagnostics", "warning");
+	const warn = (ctx: ExtensionContext, error: unknown) => {
+		log(ctx, "capture failed", errorType(error));
+		ctx.ui.notify("pi-cache-guard: could not capture cache diagnostics", "warning");
+	};
 	pi.on("before_provider_request", async (event, ctx) => {
 		// A warm replay can fire this hook mid-stream without its own message_end.
 		if (pending) return;
@@ -92,7 +96,7 @@ export function registerDebug(pi: ExtensionAPI, agentDir: string) {
 		if (previous && mode(config, previous.model) !== previous.mode) reset();
 		try {
 			pending = { model, mode: debug, ...snapshot(event.payload, key, debug === "full") };
-		} catch { reset(); warn(ctx); }
+		} catch (error) { reset(); warn(ctx, error); }
 	});
 	pi.on("message_end", async ({ message }, ctx) => {
 		if (message.role !== "assistant") return;
@@ -112,6 +116,6 @@ export function registerDebug(pi: ExtensionAPI, agentDir: string) {
 		const missed = Math.min(prior.tokens, tokens) - read;
 		if (missed <= 1024) return;
 		try { await save(agentDir, ctx.sessionManager.getSessionId(), prior, previous, missed); }
-		catch { warn(ctx); }
+		catch (error) { warn(ctx, error); }
 	});
 }

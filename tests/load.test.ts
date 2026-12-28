@@ -13,10 +13,13 @@ const fallback = { provider: "anthropic", id: "claude-opus-5-5" };
 test("manifest loads through Pi and the input gate asks before a predicted cache miss", async (t) => {
 	const home = mkdtempSync(join(tmpdir(), "pi-cache-guard-load-"));
 	const previous = process.env.PI_CODING_AGENT_DIR;
-	process.env.PI_CODING_AGENT_DIR = home;
+	const previousState = process.env.XDG_STATE_HOME;
+	process.env.PI_CODING_AGENT_DIR = process.env.XDG_STATE_HOME = home;
 	t.after(() => {
 		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previous;
+		if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+		else process.env.XDG_STATE_HOME = previousState;
 		rmSync(home, { recursive: true, force: true });
 	});
 	const configure = (config: unknown) =>
@@ -51,6 +54,7 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 			getContextUsage: () => ({ tokens: 143_000, contextWindow: 1_000_000, percent: 14.3 }),
 			// Twelve minutes idle against the five-minute default lifetime.
 			sessionManager: {
+				getSessionId: () => "example",
 				getBranch: () => [{ type: "message", message: { role: "assistant", provider: guarded.provider, model: guarded.id, timestamp: Date.now() - 12 * 60_000, stopReason: "stop" } }],
 				getLeafEntry: () => undefined,
 				buildSessionProjection: () => ({ entries: history.map((content) => ({ sourceEntry: { type: "message" }, messages: [{ role: "user", content }] })) }),
@@ -67,6 +71,7 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 		return outcome?.action ?? "continue";
 	};
 	const never = () => assert.fail("no dialog expected");
+	const logged = () => readFileSync(join(home, "pi-cache-guard", readdirSync(join(home, "pi-cache-guard")).at(-1)!), "utf8").trimEnd().split("\n").map((line) => JSON.parse(line));
 
 	// Nothing is guarded until models are chosen.
 	assert.equal(await send(never), "continue");
@@ -100,6 +105,15 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	assert.match(notices.pop()!, /cannot switch to anthropic\/claude-opus-5-5; prompt not sent/);
 	assert.equal(notices.length, 0);
 
+	// The log says what was asked, the answer and its result, and why a prompt was not asked about, without its text.
+	assert.equal(await send(never, { getContextUsage: () => ({ tokens: 42_000 }) }, { text: "private words" }), "continue");
+	assert.deepEqual(logged().slice(-4).map(({ time, ...entry }) => entry), [
+		{ session: "example", event: "asked", reason: "idle for 12m, cache lifetime 5m", model: "anthropic/claude-fable-5-2", tokens: 143_000, threshold: 100_000, lifetimeSeconds: 300 },
+		{ session: "example", event: "answered", choice: "Switch to anthropic/claude-opus-5-5 and send", idle: true },
+		{ session: "example", event: "switch failed", from: "anthropic/claude-fable-5-2", to: "anthropic/claude-opus-5-5", error: "no credentials for the model" },
+		{ session: "example", event: "not asked", reason: "below threshold", model: "anthropic/claude-fable-5-2", tokens: 42_000, threshold: 100_000, lifetimeSeconds: 300 },
+	]);
+
 	// Compacting is offered first once there is history older than the part Pi keeps. The prompt waits for it, and
 	// one queued meanwhile stays behind.
 	history = ["old ".repeat(100), "recent ".repeat(100)];
@@ -131,10 +145,13 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	const held = send(never, {}, { text: "queued" });
 	const heldLater = send(never, {}, { text: "queued later" });
 	editor = "typed";
-	finish!.onError(new Error("Compaction cancelled"));
+	finish!.onError(new Error('400 invalid content: "private words"'));
 	assert.deepEqual(await Promise.all([failed, held, heldLater]), ["handled", "handled", "handled"]);
 	assert.equal(editor, "typed\n\ncontinue\n\nqueued\n\nqueued later");
-	assert.match(notices.pop()!, /Compaction cancelled; prompt not sent/);
+	const { error, status } = logged().find((entry) => entry.event === "compaction failed");
+	assert.deepEqual([error, status], ["Error", 400]);
+	assert.doesNotMatch(JSON.stringify(logged()), /private|queued later/);
+	assert.match(notices.pop()!, /400 invalid content.*; prompt not sent/);
 	history = [];
 
 	// No dialog: small context, unknown context, another model, a warm cache, no UI, a running agent, extension prompts.
@@ -234,7 +251,7 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	// Each step drives one list the menu opens; a list must be closed by its step or by the menu.
 	const menu = async (steps: ((list: List) => void)[], confirm?: () => boolean) => {
 		await extension.commands.get("pi-cache-guard").handler("", {
-			mode: "tui", hasUI: true, model: guarded, modelRegistry: { getAvailable: () => [guarded, fallback] },
+			mode: "tui", hasUI: true, model: guarded, sessionManager: { getSessionId: () => "example" }, modelRegistry: { getAvailable: () => [guarded, fallback] },
 			ui: {
 				notify: (text: string) => notices.push(text),
 				confirm: async () => confirm!(),
@@ -251,6 +268,8 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	configure({ models: ["anthropic/claude-fable-5-2"] });
 	await menu([toggleGuard(() => configure({ models: ["anthropic/claude-opus-5-5"], thresholdTokens: 50_000 }))]);
 	assert.deepEqual(JSON.parse(saved()), { enabled: false, models: ["anthropic/claude-opus-5-5"], thresholdTokens: 50_000, fallback: [] });
+
+	assert.deepEqual(logged().at(-1).enabled, { from: true, to: false });
 
 	// The pickers show the saved state in the label, which stays visible when a long model ID clips the value.
 	await menu([

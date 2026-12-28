@@ -6,6 +6,7 @@ import { canCompact, createCompactor } from "./src/compact.ts";
 import { type Config, formatTokens, loadConfig, modelKey, splitModelKey } from "./src/config.ts";
 import { registerDebug } from "./src/debug.ts";
 import { type CacheMiss, explainCacheMiss } from "./src/explain.ts";
+import { cause, errorType, log } from "./src/log.ts";
 import { showMenu, visible } from "./src/menu.ts";
 import { predictMiss, VIRTUAL_MODEL_API } from "./src/predict.ts";
 
@@ -35,6 +36,7 @@ export default function (pi: ExtensionAPI) {
 		// that could let a later one overtake it.
 		if (compacted) return;
 		if (compacted === false && event.source !== "extension") {
+			log(ctx, "queued prompt returned", { reason: "compaction did not finish" });
 			// The prompt that asked goes back to the editor first.
 			await setImmediate();
 			returnToEditor(ctx, event.text);
@@ -49,31 +51,44 @@ export default function (pi: ExtensionAPI) {
 			reported = undefined;
 		} catch (error) {
 			const warning = `${message(error)} — cache guard is off`;
-			if (warning !== reported) ctx.ui.notify(warning, "warning");
+			if (warning !== reported) {
+				ctx.ui.notify(warning, "warning");
+				log(ctx, "config error", { error: cause(error) });
+			}
 			reported = warning;
 			return;
 		}
 		const current = modelKey(ctx.model);
-		if (!config.enabled || !config.models.includes(current)) return;
+		if (!config.models.includes(current)) return;
 		const tokens = ctx.getContextUsage()?.tokens;
-		if (tokens == null || tokens < config.thresholdTokens) return;
-		const reason = predictMiss(ctx.sessionManager.getBranch(), ctx.model, lifetimeMs(config, ctx.model), Date.now());
-		if (!reason) return;
+		const lifetime = lifetimeMs(config, ctx.model);
+		const inputs = { model: current, tokens, threshold: config.thresholdTokens, lifetimeSeconds: lifetime / 1000 };
+		const skip = (reason: string) => log(ctx, "not asked", { reason, ...inputs });
+		if (!config.enabled) return skip("guard is off");
+		if (tokens == null) return skip("context size unknown");
+		if (tokens < config.thresholdTokens) return skip("below threshold");
+		const reason = predictMiss(ctx.sessionManager.getBranch(), ctx.model, lifetime, Date.now());
+		if (!reason) return skip("cache hit expected");
 
 		// Switching misses the cache too, but at the fallback model's price.
 		const switches = new Map(config.fallback.filter((key) => key !== current).map((key) => [`Switch to ${visible(key)} and send`, key]));
+		log(ctx, "asked", { reason, ...inputs });
 		const choice = await ctx.ui.select(
 			visible(`Cache guard: this request is likely to miss the prompt cache\n${current} · ${formatTokens(tokens)} tokens of context · ${reason}`),
 			[...(canCompact(pi, ctx) ? [COMPACT] : []), SEND, ...switches.keys(), CANCEL],
 			{ blockedKind: "permission" },
 		);
+		log(ctx, "answered", { choice: choice ?? "dismissed", idle: ctx.isIdle() });
 		if (choice === SEND) return;
 		// Another prompt may have started a run while this dialog was open; compacting would abort it.
 		if (choice === COMPACT && ctx.isIdle()) {
 			try {
 				await compactor.compact(ctx);
+				log(ctx, "compacted");
 				return;
 			} catch (error) {
+				const cancelled = error instanceof Error && error.message === "Compaction cancelled";
+				log(ctx, cancelled ? "compaction cancelled" : "compaction failed", cancelled ? {} : errorType(error));
 				ctx.ui.notify(`${message(error)}; prompt not sent`, "error");
 			}
 		}
@@ -83,11 +98,14 @@ export default function (pi: ExtensionAPI) {
 			const key = splitModelKey(fallback);
 			const model = key && ctx.modelRegistry.find(key.provider, key.id);
 			let switched = false;
+			let error = model ? "no credentials for the model" : "model not found";
 			try {
 				switched = !!model && await pi.setModel(model);
-			} catch {
-				// Reported below with the same message as a missing model.
+			} catch (thrown) {
+				// Shown below with the same message as a missing model.
+				error = cause(thrown);
 			}
+			log(ctx, switched ? "switched" : "switch failed", { from: current, to: fallback, ...(!switched && { error }) });
 			if (switched) return;
 			ctx.ui.notify(visible(`pi-cache-guard: cannot switch to ${fallback}; prompt not sent`), "error");
 		}
@@ -125,7 +143,10 @@ export default function (pi: ExtensionAPI) {
 		// The lifetime is that of the model that answered, which a server-side fallback makes a different one.
 		const model = (answered.responseModel && ctx.modelRegistry.find(answered.provider, answered.responseModel)) || ctx.modelRegistry.find(answered.provider, answered.model);
 		const miss = explainCacheMiss(branch, event.messageEntryId, lifetimeMs(config, model));
-		if (miss) return { entries: [...event.entries, { type: "custom", customType: "cache-miss", data: miss }] };
+		if (!miss) return;
+		// The causes can quote prompt text; they stay in the session file.
+		log(ctx, "cache miss", { model: `${answered.provider}/${answered.model}`, rewritten: miss.rewritten, read: miss.read, cost: miss.cost });
+		return { entries: [...event.entries, { type: "custom", customType: "cache-miss", data: miss }] };
 	});
 
 	pi.registerCommand("pi-cache-guard", {
@@ -138,6 +159,7 @@ export default function (pi: ExtensionAPI) {
 			try {
 				await showMenu(ctx, getAgentDir());
 			} catch (error) {
+				log(ctx, "menu failed", { error: cause(error) });
 				ctx.ui.notify(message(error), "error");
 			}
 		},
