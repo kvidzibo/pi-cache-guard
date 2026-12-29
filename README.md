@@ -196,6 +196,11 @@ below).
 - Not predicted: changes to the system prompt, the tool set or the thinking
   level, a provider answering with a different model without Pi knowing it
   as a fallback, and provider-side eviction before the lifetime ends.
+- Cancelling a run that another extension started makes its request fail while Pi
+  prepares it. Another extension that replaces the whole message list in
+  `context_with_system` without reading it undoes that. The guard then aborts
+  the run, which drops queued messages, but only if the provider exposes
+  `before_provider_request`.
 - Not asked about: prompts and messages sent while the agent is running, and
   print or JSON mode, where there is no dialog.
 - In RPC mode the client must answer Pi's extension UI requests, or a guarded
