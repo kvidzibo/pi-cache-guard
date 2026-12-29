@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -155,7 +155,7 @@ test("cancelling keeps every message that arrived meanwhile and a running compac
 test("a changed prompt section is asked about before the first request of claude-bridge only", async (t) => {
 	for (const provider of ["claude-bridge", "faux"]) {
 		const dialogs: string[] = [];
-		let answer = "Send anyway", section = "old";
+		let answer = "Send anyway", section = "old words";
 		const { api, session, requests, settled, kept, alert } = await guardedSession(t, async (title) => { dialogs.push(title); return answer; }, provider);
 		api.on("before_agent_start", ({ systemPromptOptions }) => { systemPromptOptions.sections.guidance = section; });
 		// The first prompt asks once, about the idle time, although it also adds sections.
@@ -163,7 +163,7 @@ test("a changed prompt section is asked about before the first request of claude
 		await settled(() => session.prompt("unchanged"));
 		assert.deepEqual([dialogs.length, requests.length], [1, 2]);
 
-		section = "new";
+		section = "new words";
 		answer = "Cancel";
 		await settled(() => session.prompt("cancelled prompt"));
 		if (provider === "faux") {
@@ -178,6 +178,10 @@ test("a changed prompt section is asked about before the first request of claude
 		assert.match(dialogs[2], /prompt section changed: guidance\nstarted by watcher$/);
 		assert.equal(requests.length, 3);
 		assert.match(requests[2], /^b .*the alert/);
+		const folder = join(process.env.XDG_STATE_HOME!, "pi-cache-guard");
+		const logged = readdirSync(folder).map((name) => readFileSync(join(folder, name), "utf8")).join("");
+		assert.match(logged, /"asked","reason":"prompt section changed: guidance"/);
+		assert.doesNotMatch(logged, /(old|new) words/);
 	}
 });
 
