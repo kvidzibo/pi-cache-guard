@@ -99,9 +99,15 @@ images are not restored.
 
 When another extension started the run, the confirmation says so, with the type
 of its message if it has one, and the run waits for your answer. "Cancel" and Escape then stop the run before its first
-request; the message stays in the transcript, so you can continue from it later.
+request, shown as an error in the transcript. The message and any that arrived meanwhile stay in the transcript, so you
+can continue from them later. A running compaction is not affected.
 "Compact and send" is not offered, because compacting would stop the run:
 cancel, run `/compact` and tell Pi to continue instead.
+
+Questions appear one at a time. If another extension starts a run while you
+answer for your own prompt, "Send anyway" covers both and queues the prompt into
+that run. The other choices cannot be applied then: the prompt goes back to the
+editor, and the run gets its own question.
 
 ## After a miss
 
@@ -190,6 +196,11 @@ below).
 - Not predicted: changes to the system prompt, the tool set or the thinking
   level, a provider answering with a different model without Pi knowing it
   as a fallback, and provider-side eviction before the lifetime ends.
+- Cancelling a run that another extension started makes its request fail while Pi
+  prepares it. Another extension that replaces the whole message list in
+  `context_with_system` without reading it undoes that. The guard then aborts
+  the run, which drops queued messages, but only if the provider exposes
+  `before_provider_request`.
 - Not asked about: prompts and messages sent while the agent is running, and
   print or JSON mode, where there is no dialog.
 - In RPC mode the client must answer Pi's extension UI requests, or a guarded

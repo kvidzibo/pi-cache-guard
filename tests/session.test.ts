@@ -3,11 +3,13 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
+import { setImmediate, setTimeout } from "node:timers/promises";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, type ExtensionAPI, ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 
-test("cancelling a run that an extension starts sends no request and keeps its message", async (t) => {
+/** A real session on a guarded model whose cache has expired. `dialogs` collects the questions, `answer` settles them. */
+async function guardedSession(t: TestContext, select: (title: string, signal?: AbortSignal) => Promise<string | undefined>) {
 	const home = mkdtempSync(join(tmpdir(), "pi-cache-guard-session-"));
 	const previous = { PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR, XDG_STATE_HOME: process.env.XDG_STATE_HOME };
 	process.env.PI_CODING_AGENT_DIR = process.env.XDG_STATE_HOME = home;
@@ -18,17 +20,26 @@ test("cancelling a run that an extension starts sends no request and keeps its m
 		}
 		rmSync(home, { recursive: true, force: true });
 	});
-	writeFileSync(join(home, "pi-cache-guard.json"), JSON.stringify({ models: ["faux/a"], thresholdTokens: 1 }));
+	writeFileSync(join(home, "pi-cache-guard.json"), JSON.stringify({ models: ["faux/a"], thresholdTokens: 1, fallback: ["faux/b"] }));
+	writeFileSync(join(home, "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 1 } }));
 
-	const faux = fauxProvider({ provider: "faux", models: [{ id: "a" }] });
-	let requests = 0;
-	faux.setResponses([() => { requests++; return fauxAssistantMessage("ok"); }]);
+	const faux = fauxProvider({ provider: "faux", models: [{ id: "a" }, { id: "b" }] });
+	const requests: string[] = [];
+	faux.setResponses(Array.from({ length: 5 }, () => (context: unknown, _options: unknown, _state: unknown, model: { id: string }) => {
+		requests.push(`${model.id} ${JSON.stringify(context)}`);
+		return fauxAssistantMessage("ok");
+	}));
 	let api!: ExtensionAPI;
 	const resourceLoader = new DefaultResourceLoader({
 		cwd: home,
 		agentDir: home,
 		additionalExtensionPaths: [fileURLToPath(new URL("../index.ts", import.meta.url))],
-		extensionFactories: [(pi) => { api = pi; pi.registerProvider(faux.provider); }],
+		extensionFactories: [(pi) => {
+			api = pi;
+			pi.registerProvider(faux.provider);
+			// Another extension that trims messages must not undo a cancellation.
+			pi.on("context_with_system", ({ messages }) => ({ messages: messages.slice(0, 50) }));
+		}],
 	});
 	await resourceLoader.reload();
 	const sessionManager = SessionManager.inMemory(home);
@@ -41,28 +52,166 @@ test("cancelling a run that an extension starts sends no request and keeps its m
 		modelRuntime: await ModelRuntime.create({ authPath: join(home, "auth.json"), modelsPath: null }),
 	});
 	t.after(() => session.dispose());
-	const dialogs: string[] = [];
-	let answer = "Cancel";
-	const uiContext = { select: async (title: string) => { dialogs.push(title); return answer; }, notify: () => {} };
-	await session.bindExtensions({ uiContext: uiContext as any, mode: "tui" });
-	const settled = async (start: () => void) => {
+	const editor = { text: "" };
+	const notices: string[] = [];
+	const uiContext = {
+		select: (title: string, _options: string[], options?: { signal?: AbortSignal }) => select(title, options?.signal),
+		notify: (text: string) => { notices.push(text); }, getEditorText: () => editor.text, setEditorText: (text: string) => { editor.text = text; },
+	};
+	await session.bindExtensions({
+		uiContext: uiContext as any,
+		mode: "tui",
+		// As in Pi's terminal UI, where an extension's abort also clears the queues.
+		abortHandler: () => { session.clearQueue(); void session.abort(); },
+	});
+	const settled = async (start: () => void | Promise<void>) => {
 		const done = Promise.withResolvers<void>();
 		const off = session.subscribe((event) => { if (event.type === "agent_settled") done.resolve(); });
-		start();
+		await start();
 		await done.promise;
 		off();
 	};
-	const kept = (text: string) => sessionManager.getBranch().some((entry) => JSON.stringify(entry).includes(text));
+	const kept = (text: string) => sessionManager.getBranch().filter((entry) => JSON.stringify(entry).includes(text)).length;
+	const alert = (content: string, deliverAs?: "followUp") => api.sendMessage({ customType: "watcher", content, display: true }, { triggerTurn: true, deliverAs });
+	return { api, session, requests, settled, kept, alert, editor, notices };
+}
 
-	await settled(() => api.sendMessage({ customType: "watcher", content: "the alert", display: true }, { triggerTurn: true }));
+/** Questions that stay open until the test answers them. */
+function openQuestions() {
+	const open: { title: string; answer: (choice?: string) => void }[] = [];
+	let most = 0;
+	return {
+		select: (title: string, signal?: AbortSignal) => new Promise<string | undefined>((resolve) => {
+			const question = { title, answer: (choice?: string) => { open.splice(open.indexOf(question), 1); resolve(choice); } };
+			signal?.addEventListener("abort", () => question.answer(), { once: true });
+			most = Math.max(most, open.push(question));
+		}),
+		async next() {
+			const deadline = Date.now() + 10_000;
+			while (!open.length) {
+				assert.ok(Date.now() < deadline, "no question appeared");
+				await setImmediate();
+			}
+			return open[0];
+		},
+		get open() { return open.length; },
+		get most() { return most; },
+	};
+}
+const pause = () => setTimeout(50);
+
+test("cancelling a run that an extension starts sends no request and keeps its message", async (t) => {
+	const dialogs: string[] = [];
+	let answer = "Cancel";
+	const { api, requests, settled, kept, alert } = await guardedSession(t, async (title) => { dialogs.push(title); return answer; });
+
+	await settled(() => alert("the alert"));
 	assert.match(dialogs[0], /started by watcher$/);
-	assert.deepEqual([requests, kept("the alert")], [0, true]);
+	assert.deepEqual([requests.length, kept("the alert")], [0, 1]);
 
 	await settled(() => api.sendUserMessage("the prompt"));
 	assert.match(dialogs[1], /started by an extension prompt$/);
-	assert.deepEqual([requests, kept("the prompt")], [0, true]);
+	assert.deepEqual([requests.length, kept("the prompt")], [0, 1]);
 
 	answer = "Send anyway";
-	await settled(() => api.sendMessage({ customType: "watcher", content: "again", display: true }, { triggerTurn: true }));
-	assert.deepEqual([requests, dialogs.length], [1, 3]);
+	await settled(() => alert("again"));
+	assert.deepEqual([requests.length, dialogs.length], [1, 3]);
+	assert.match(requests[0], /^a /);
+});
+
+test("cancelling keeps every message that arrived meanwhile and a running compaction", async (t) => {
+	const questions = openQuestions();
+	const { api, session, requests, settled, kept, alert } = await guardedSession(t, questions.select);
+	const summary = Promise.withResolvers<void>();
+	api.on("session_before_compact", async ({ preparation, signal }) => {
+		await summary.promise;
+		return signal.aborted ? { cancel: true } : { compaction: { summary: "the summary", firstKeptEntryId: preparation.firstKeptEntryId, tokensBefore: 9000 } };
+	});
+
+	await settled(async () => {
+		// The first two arrive in the same tick, before the question opens.
+		alert("alert one");
+		alert("alert two");
+		const question = await questions.next();
+		alert("alert three");
+		alert("alert four", "followUp");
+		await pause();
+		question.answer("Cancel");
+	});
+	assert.deepEqual(["alert one", "alert two", "alert three", "alert four"].map(kept), [1, 1, 1, 1]);
+	assert.deepEqual([requests.length, questions.most, questions.open], [0, 1, 0]);
+
+	const compacted = session.compact();
+	await pause();
+	await settled(async () => {
+		alert("alert five");
+		(await questions.next()).answer("Cancel");
+	});
+	summary.resolve();
+	assert.equal((await compacted).summary, "the summary");
+	assert.deepEqual([requests.length, kept("alert five")], [0, 1]);
+});
+
+test("switching the model of a run that an extension starts applies to its first request", async (t) => {
+	const { requests, settled, alert } = await guardedSession(t, async () => "Switch to faux/b and send");
+	await settled(() => alert("the alert"));
+	assert.equal(requests.length, 1);
+	assert.match(requests[0], /^b .*the alert/);
+});
+
+test("a typed prompt and a run started meanwhile share one question, and both are sent", async (t) => {
+	const questions = openQuestions();
+	const { session, requests, settled, kept, alert } = await guardedSession(t, questions.select);
+	await settled(async () => {
+		const typed = session.prompt("typed prompt");
+		const question = await questions.next();
+		alert("the alert");
+		await pause();
+		question.answer("Send anyway");
+		await typed;
+	});
+	assert.deepEqual([questions.most, questions.open, kept("typed prompt"), kept("the alert")], [1, 0, 1, 1]);
+	assert.match(requests.at(-1)!, /typed prompt/);
+	assert.match(requests.at(-1)!, /the alert/);
+});
+
+test("a typed prompt that is not sent returns to the editor, and the run started meanwhile gets its own question", async (t) => {
+	for (const choice of ["Cancel", "Compact and send", "Switch to faux/b and send"]) {
+		const questions = openQuestions();
+		const { session, requests, settled, kept, alert, editor, notices } = await guardedSession(t, questions.select);
+		await settled(async () => {
+			const typed = session.prompt("typed prompt");
+			const question = await questions.next();
+			alert("the alert");
+			await pause();
+			question.answer(choice);
+			await typed;
+			assert.deepEqual([editor.text, notices.length], ["typed prompt", choice === "Cancel" ? 0 : 1]);
+			const own = await questions.next();
+			assert.match(own.title, /started by watcher$/);
+			assert.equal(requests.length, 0);
+			own.answer("Send anyway");
+		});
+		assert.deepEqual([questions.most, requests.length, kept("typed prompt"), kept("the alert")], [1, 1, 0, 1]);
+		assert.match(requests[0], /^a .*the alert/);
+	}
+});
+
+test("aborting the session, as Pi does on exit, ends a run that waits for an answer", async (t) => {
+	const questions = openQuestions();
+	const { session, requests, kept, alert } = await guardedSession(t, questions.select);
+	alert("the alert");
+	await questions.next();
+	await session.abort();
+	assert.deepEqual([requests.length, questions.open, kept("the alert")], [0, 0, 1]);
+
+	// The same while the run waits behind the question of a typed prompt, which is not part of a run.
+	const typed = session.prompt("typed prompt");
+	const question = await questions.next();
+	alert("another alert");
+	await pause();
+	await session.abort();
+	assert.deepEqual([requests.length, questions.open, kept("another alert")], [0, 1, 1]);
+	question.answer("Cancel");
+	await typed;
 });

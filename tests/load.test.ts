@@ -127,8 +127,10 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	const first = send((options) => options[0], { compact }).then((outcome) => order.push(`first ${outcome}`));
 	await Promise.race([first, offered()]);
 	assert.deepEqual(dialogs.at(-1)!.options, ["Compact and send", "Send anyway", "Switch to anthropic/claude-opus-5-5 and send", "Cancel"]);
+	let raced: string[] = [];
 	// Pi takes extra asynchronous steps to start the first queued prompt; a later one must not overtake it.
 	const second = send(never).then(async (outcome) => {
+		raced = [...order];
 		for (let step = 0; step < 20; step++) await undefined;
 		order.push(`second ${outcome}`);
 	});
@@ -138,7 +140,8 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	finish!.onComplete();
 	await Promise.all([first, second, third]);
 	assert.deepEqual([order, editor], [["first continue", "second continue", "third continue"], undefined]);
-	assert.equal(extension.handlers.has("agent_start"), false);
+	assert.deepEqual(raced, ["first continue"]);
+	assert.equal(extension.handlers.get("agent_start").length, 1);
 
 	// A failed compaction must not send the prompt or one queued meanwhile, nor overwrite what was typed meanwhile.
 	started = Promise.withResolvers<void>();
@@ -166,12 +169,14 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 
 	// Runs that extensions start are asked about once they start; declining stops the run instead of using the editor.
 	const start = async (pick: (options: string[]) => string | undefined, event: Record<string, unknown>) => {
-		let aborted = false;
 		// Pi counts the session as busy by then.
 		await send(() => undefined, { isIdle: () => false });
-		await extension.handlers.get("before_agent_start")[0]({ type: "before_agent_start", ...event }, { ...lastContext, isIdle: () => false, abort: () => { aborted = true; },
+		await extension.handlers.get("before_agent_start")[0]({ type: "before_agent_start", ...event });
+		await extension.handlers.get("agent_start")[0]({ type: "agent_start" }, { ...lastContext, isIdle: () => false,
 			ui: { ...lastContext.ui, select: async (title: string, options: string[]) => { dialogs.push({ title, options }); return pick(options); } } });
-		return aborted;
+		const stopped = !!extension.handlers.get("context_with_system")[0]({ type: "context_with_system", messages: [] });
+		extension.handlers.get("agent_settled")[0]({ type: "agent_settled" });
+		return stopped;
 	};
 	const alert = { messageType: "custom", message: { role: "custom", customType: "field-watcher", content: "alert" } };
 	history = ["older history ".repeat(10), "recent history ".repeat(10)];
