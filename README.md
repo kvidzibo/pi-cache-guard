@@ -70,7 +70,9 @@ folder (`~/.pi/agent/` by default) and apply to the next prompt without
 
 ## When it asks
 
-Only when all of these hold for a prompt you send while Pi is idle:
+Only when all of these hold for a prompt you send while Pi is idle, or for a
+message from another extension that starts a run, such as an alert or a
+finished background job:
 
 - the guard is on and the current model is guarded;
 - the context is at or above the threshold;
@@ -94,6 +96,12 @@ unsent.
 sends the prompt. A fallback model starts with a cache miss of its own, at
 its own price. "Cancel" and Escape put the prompt back in the editor; attached
 images are not restored.
+
+When another extension started the run, the confirmation says so, with the type
+of its message if it has one, and the run waits for your answer. "Cancel" and Escape then stop the run before its first
+request; the message stays in the transcript, so you can continue from it later.
+"Compact and send" is not offered, because compacting would stop the run:
+cancel, run `/compact` and tell Pi to continue instead.
 
 ## After a miss
 
@@ -182,8 +190,8 @@ below).
 - Not predicted: changes to the system prompt, the tool set or the thinking
   level, a provider answering with a different model without Pi knowing it
   as a fallback, and provider-side eviction before the lifetime ends.
-- Not asked about: prompts sent while the agent is running, messages sent by
-  other extensions, and print or JSON mode, where there is no dialog.
+- Not asked about: prompts and messages sent while the agent is running, and
+  print or JSON mode, where there is no dialog.
 - In RPC mode the client must answer Pi's extension UI requests, or a guarded
   prompt waits for the confirmation indefinitely.
 - After a compaction Pi does not know the context size until the next
