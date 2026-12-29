@@ -45,9 +45,10 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	const notices: string[] = [];
 	let editor: string | undefined;
 	let history: string[] = [];
+	let lastContext: any;
 	const send = async (pick: (options: string[]) => string | undefined, overrides: Record<string, unknown> = {}, event: Record<string, unknown> = {}) => {
 		editor = undefined;
-		const outcome = await input({ type: "input", text: "continue", source: "interactive", ...event }, {
+		lastContext = {
 			hasUI: true,
 			isIdle: () => true,
 			model: guarded,
@@ -67,7 +68,8 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 				setEditorText: (text: string) => { editor = text; },
 			},
 			...overrides,
-		});
+		};
+		const outcome = await input({ type: "input", text: "continue", source: "interactive", ...event }, lastContext);
 		return outcome?.action ?? "continue";
 	};
 	const never = () => assert.fail("no dialog expected");
@@ -154,14 +156,41 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	assert.match(notices.pop()!, /400 invalid content.*; prompt not sent/);
 	history = [];
 
-	// No dialog: small context, unknown context, another model, a warm cache, no UI, a running agent, extension prompts.
+	// No dialog: small context, unknown context, another model, a warm cache, no UI, a running agent.
 	assert.equal(await send(never, { getContextUsage: () => ({ tokens: 99_999 }) }), "continue");
 	assert.equal(await send(never, { getContextUsage: () => ({ tokens: null }) }), "continue");
 	assert.equal(await send(never, { model: fallback }), "continue");
 	assert.equal(await send(never, { sessionManager: { getBranch: () => [{ type: "message", message: { role: "assistant", provider: guarded.provider, model: guarded.id, timestamp: Date.now() - 60_000 } }] } }), "continue");
 	assert.equal(await send(never, { hasUI: false }), "continue");
 	assert.equal(await send(never, { isIdle: () => false }), "continue");
+
+	// Runs that extensions start are asked about once they start; declining stops the run instead of using the editor.
+	const start = async (pick: (options: string[]) => string | undefined, event: Record<string, unknown>) => {
+		let aborted = false;
+		// Pi counts the session as busy by then.
+		await send(() => undefined, { isIdle: () => false });
+		await extension.handlers.get("before_agent_start")[0]({ type: "before_agent_start", ...event }, { ...lastContext, isIdle: () => false, abort: () => { aborted = true; },
+			ui: { ...lastContext.ui, select: async (title: string, options: string[]) => { dialogs.push({ title, options }); return pick(options); } } });
+		return aborted;
+	};
+	const alert = { messageType: "custom", message: { role: "custom", customType: "field-watcher", content: "alert" } };
+	history = ["older history ".repeat(10), "recent history ".repeat(10)];
+	canSwitch = true;
+	switched.length = 0;
+	assert.equal(await start((options) => options[0], alert), false);
+	assert.match(dialogs.at(-1)!.title, /idle for 12m, cache lifetime 5m\nstarted by field-watcher$/);
+	assert.deepEqual(dialogs.at(-1)!.options, ["Send anyway", "Switch to anthropic/claude-opus-5-5 and send", "Cancel"]);
+	assert.equal(await start((options) => options[1], alert), false);
+	assert.deepEqual(switched, [fallback]);
+	assert.equal(await start(() => undefined, alert), true);
+	assert.equal(editor, undefined);
+	history = [];
+	// A prompt sent by an extension is asked about there too, but one that the input handler checked is not asked about twice.
 	assert.equal(await send(never, {}, { source: "extension" }), "continue");
+	assert.equal(await start((options) => options.at(-1), { messageType: "user", prompt: "go" }), true);
+	assert.match(dialogs.at(-1)!.title, /started by an extension prompt$/);
+	assert.equal(await send((options) => options[0]), "continue");
+	assert.equal(await start(never, { messageType: "user", prompt: "continue" }), false);
 
 	// Settings: a longer lifetime, a higher threshold, the guard switched off, no fallback.
 	configure({ models: ["anthropic/claude-fable-5-2"], cacheLifetimeSeconds: 3600 });

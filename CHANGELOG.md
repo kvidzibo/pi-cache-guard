@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0
+
+- The confirmation also appears when another extension starts a run, such as an alert or a finished background job. Cancelling stops the run before its first request and keeps the message in the transcript.
+
 ## 0.6.0
 
 - A log in `~/.local/state/pi-cache-guard/` records why the guard did or did not ask, your answers, settings changes and failures.

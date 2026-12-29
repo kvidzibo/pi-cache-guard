@@ -30,6 +30,83 @@ export default function (pi: ExtensionAPI) {
 	const compactor = createCompactor(pi);
 	let reported: string | undefined;
 
+	/** An extension prompt that passed the input handler and has not started its run yet. */
+	let uncheckedPrompt = false;
+
+	/** Asks when a miss is predicted. Returns whether to send; `startedBy` names what started an already starting run. */
+	async function confirm(ctx: ExtensionContext, startedBy?: string): Promise<boolean> {
+		if (!ctx.hasUI || !ctx.model) return true;
+		let config;
+		try {
+			config = await loadConfig(getAgentDir());
+			reported = undefined;
+		} catch (error) {
+			const warning = `${message(error)} — cache guard is off`;
+			if (warning !== reported) {
+				ctx.ui.notify(warning, "warning");
+				log(ctx, "config error", { error: cause(error) });
+			}
+			reported = warning;
+			return true;
+		}
+		const current = modelKey(ctx.model);
+		if (!config.models.includes(current)) return true;
+		const tokens = ctx.getContextUsage()?.tokens;
+		const lifetime = lifetimeMs(config, ctx.model);
+		const inputs = { model: current, tokens, threshold: config.thresholdTokens, lifetimeSeconds: lifetime / 1000, ...(startedBy && { startedBy }) };
+		const skip = (reason: string) => {
+			log(ctx, "not asked", { reason, ...inputs });
+			return true;
+		};
+		if (!config.enabled) return skip("guard is off");
+		if (tokens == null) return skip("context size unknown");
+		if (tokens < config.thresholdTokens) return skip("below threshold");
+		const reason = predictMiss(ctx.sessionManager.getBranch(), ctx.model, lifetime, Date.now());
+		if (!reason) return skip("cache hit expected");
+
+		// Switching misses the cache too, but at the fallback model's price.
+		const switches = new Map(config.fallback.filter((key) => key !== current).map((key) => [`Switch to ${visible(key)} and send`, key]));
+		log(ctx, "asked", { reason, ...inputs });
+		const choice = await ctx.ui.select(
+			visible(`Cache guard: this request is likely to miss the prompt cache\n${current} · ${formatTokens(tokens)} tokens of context · ${reason}${startedBy ? `\nstarted by ${startedBy}` : ""}`),
+			// Compacting would abort a run that is already starting.
+			[...(!startedBy && canCompact(pi, ctx) ? [COMPACT] : []), SEND, ...switches.keys(), CANCEL],
+			{ blockedKind: "permission" },
+		);
+		log(ctx, "answered", { choice: choice ?? "dismissed", idle: ctx.isIdle() });
+		if (choice === SEND) return true;
+		// Another prompt may have started a run while this dialog was open; compacting would abort it.
+		if (choice === COMPACT && ctx.isIdle()) {
+			try {
+				await compactor.compact(ctx);
+				log(ctx, "compacted");
+				return true;
+			} catch (error) {
+				const cancelled = error instanceof Error && error.message === "Compaction cancelled";
+				log(ctx, cancelled ? "compaction cancelled" : "compaction failed", cancelled ? {} : errorType(error));
+				ctx.ui.notify(`${message(error)}; prompt not sent`, "error");
+			}
+		}
+		// Nor change the model of such a run.
+		const fallback = choice && switches.get(choice);
+		if (fallback && (startedBy || ctx.isIdle())) {
+			const key = splitModelKey(fallback);
+			const model = key && ctx.modelRegistry.find(key.provider, key.id);
+			let switched = false;
+			let error = model ? "no credentials for the model" : "model not found";
+			try {
+				switched = !!model && await pi.setModel(model);
+			} catch (thrown) {
+				// Shown below with the same message as a missing model.
+				error = cause(thrown);
+			}
+			log(ctx, switched ? "switched" : "switch failed", { from: current, to: fallback, ...(!switched && { error }) });
+			if (switched) return true;
+			ctx.ui.notify(visible(`pi-cache-guard: cannot switch to ${fallback}; prompt not sent`), "error");
+		}
+		return false;
+	}
+
 	pi.on("input", async (event, ctx) => {
 		const compacted = await compactor.hold(ctx);
 		// A prompt queued during a successful compaction follows the one that asked for it, without a check of its own
@@ -42,75 +119,20 @@ export default function (pi: ExtensionAPI) {
 			returnToEditor(ctx, event.text);
 			return { action: "handled" };
 		}
-		// Extension messages cannot be handed back to the user, and a prompt that arrives while the agent runs follows a
-		// request that has just used the cache.
-		if (event.source === "extension" || !ctx.isIdle() || !ctx.hasUI || !ctx.model) return;
-		let config;
-		try {
-			config = await loadConfig(getAgentDir());
-			reported = undefined;
-		} catch (error) {
-			const warning = `${message(error)} — cache guard is off`;
-			if (warning !== reported) {
-				ctx.ui.notify(warning, "warning");
-				log(ctx, "config error", { error: cause(error) });
-			}
-			reported = warning;
-			return;
-		}
-		const current = modelKey(ctx.model);
-		if (!config.models.includes(current)) return;
-		const tokens = ctx.getContextUsage()?.tokens;
-		const lifetime = lifetimeMs(config, ctx.model);
-		const inputs = { model: current, tokens, threshold: config.thresholdTokens, lifetimeSeconds: lifetime / 1000 };
-		const skip = (reason: string) => log(ctx, "not asked", { reason, ...inputs });
-		if (!config.enabled) return skip("guard is off");
-		if (tokens == null) return skip("context size unknown");
-		if (tokens < config.thresholdTokens) return skip("below threshold");
-		const reason = predictMiss(ctx.sessionManager.getBranch(), ctx.model, lifetime, Date.now());
-		if (!reason) return skip("cache hit expected");
-
-		// Switching misses the cache too, but at the fallback model's price.
-		const switches = new Map(config.fallback.filter((key) => key !== current).map((key) => [`Switch to ${visible(key)} and send`, key]));
-		log(ctx, "asked", { reason, ...inputs });
-		const choice = await ctx.ui.select(
-			visible(`Cache guard: this request is likely to miss the prompt cache\n${current} · ${formatTokens(tokens)} tokens of context · ${reason}`),
-			[...(canCompact(pi, ctx) ? [COMPACT] : []), SEND, ...switches.keys(), CANCEL],
-			{ blockedKind: "permission" },
-		);
-		log(ctx, "answered", { choice: choice ?? "dismissed", idle: ctx.isIdle() });
-		if (choice === SEND) return;
-		// Another prompt may have started a run while this dialog was open; compacting would abort it.
-		if (choice === COMPACT && ctx.isIdle()) {
-			try {
-				await compactor.compact(ctx);
-				log(ctx, "compacted");
-				return;
-			} catch (error) {
-				const cancelled = error instanceof Error && error.message === "Compaction cancelled";
-				log(ctx, cancelled ? "compaction cancelled" : "compaction failed", cancelled ? {} : errorType(error));
-				ctx.ui.notify(`${message(error)}; prompt not sent`, "error");
-			}
-		}
-		// Nor change the model of such a run.
-		const fallback = choice && switches.get(choice);
-		if (fallback && ctx.isIdle()) {
-			const key = splitModelKey(fallback);
-			const model = key && ctx.modelRegistry.find(key.provider, key.id);
-			let switched = false;
-			let error = model ? "no credentials for the model" : "model not found";
-			try {
-				switched = !!model && await pi.setModel(model);
-			} catch (thrown) {
-				// Shown below with the same message as a missing model.
-				error = cause(thrown);
-			}
-			log(ctx, switched ? "switched" : "switch failed", { from: current, to: fallback, ...(!switched && { error }) });
-			if (switched) return;
-			ctx.ui.notify(visible(`pi-cache-guard: cannot switch to ${fallback}; prompt not sent`), "error");
-		}
+		if (!ctx.isIdle()) return;
+		// Checked in before_agent_start: the text of an extension does not belong in the editor.
+		uncheckedPrompt = event.source === "extension";
+		if (uncheckedPrompt || await confirm(ctx)) return;
 		returnToEditor(ctx, event.text);
 		return { action: "handled" };
+	});
+
+	// Runs started by other extensions: their messages skip the input handler, and their prompts are left for here.
+	pi.on("before_agent_start", async (event, ctx) => {
+		const startedBy = event.messageType === "custom" ? event.message.customType : uncheckedPrompt ? "an extension prompt" : undefined;
+		if (event.messageType === "user") uncheckedPrompt = false;
+		// Pi keeps the message in the transcript and stops the run before its first request.
+		if (startedBy && !await confirm(ctx, startedBy)) ctx.abort();
 	});
 
 	// After a miss, say why: a transcript notice that is never sent to the model.
