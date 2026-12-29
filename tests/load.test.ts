@@ -38,6 +38,7 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	const switched: unknown[] = [];
 	let canSwitch = true;
 	result.runtime.getSettings = () => ({ compaction: { keepRecentTokens: 10 } });
+	result.runtime.getThinkingLevel = () => "medium";
 	result.runtime.setModel = async (model: unknown) => { switched.push(model); return canSwitch; };
 
 	const input = extension.handlers.get("input")[0];
@@ -216,15 +217,19 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 		id, type: "message", timestamp: new Date(at - minutesAgo * 60_000).toISOString(),
 		message: { role: "assistant", provider: guarded.provider, model: guarded.id, timestamp: at - minutesAgo * 60_000, usage: { input: 2, cacheRead: 0, cacheWrite: 60_000, cost: { input: 0, cacheWrite: 0.3 } } },
 	});
-	const explain = async () => (await extension.handlers.get("turn_end")[0](
+	const explain = async (...between: object[]) => (await extension.handlers.get("turn_end")[0](
 		{ type: "turn_end", messageEntryId: "now", entries: [] },
-		{ sessionManager: { getBranch: () => [answer("before", 12), answer("now", 0)] }, modelRegistry: { find: () => guarded } },
+		{ sessionManager: { getSessionId: () => "s", getBranch: () => [answer("before", 12), ...between, answer("now", 0)] }, modelRegistry: { find: () => guarded } },
 	))?.entries;
 	const models = ["anthropic/claude-fable-5-2"];
 	configure({ models });
 	assert.deepEqual(await explain(), [{ type: "custom", customType: "cache-miss", data: { rewritten: 60_002, read: 0, cost: 0.3, causes: ["idle 12 min: cache expired"] } }]);
 	configure({ models, cacheLifetimeSeconds: 3600 });
 	assert.match((await explain())[0].data.causes[0], /^unknown/);
+	// The log names the causes; the changed prompt text stays in the transcript.
+	const added = (text: string) => ({ type: "message", message: { role: "system", sections: { rules: text } } });
+	assert.match((await explain(added("old"), answer("later", 1), added("confidential words")))[0].data.causes[0], /confidential/);
+	assert.deepEqual(logged().at(-1).causes, ["prompt section changed: rules"]);
 	configure({ models, enabled: false });
 	assert.equal(await explain(), undefined);
 	configure({});

@@ -81,9 +81,13 @@ finished background job:
   - more time passed than the cache lifetime, counting Pi's own
     [cache warming](https://docs.pi.dev/latest/settings) as use,
   - the model changed,
-  - the conversation was compacted,
   - earlier context was edited, or
-  - there is no completed response at all.
+  - there is no completed response at all;
+- or, on [pi-claude-bridge](https://www.npmjs.com/package/pi-claude-bridge)
+  only, because
+  - the thinking level changed; changing it back avoids the question,
+  - the last run was cut off during a tool call, for example by a reboot, or
+  - a system prompt section changed, such as rules edited before a reload.
 
 "Compact and send" runs Pi's compaction, as `/compact` does, then sends the
 prompt with its images. Once the cache is lost this is usually cheaper than
@@ -103,6 +107,10 @@ request, shown as an error in the transcript. The message and any that arrived m
 can continue from them later. A running compaction is not affected.
 "Compact and send" is not offered, because compacting would stop the run:
 cancel, run `/compact` and tell Pi to continue instead.
+
+Pi finds changed prompt sections only once a run has started, so that question
+works the same way for your own prompts: "Compact and send" is not offered, and
+"Cancel" keeps the prompt in the transcript instead of the editor.
 
 Questions appear one at a time. If another extension starts a run while you
 answer for your own prompt, "Send anyway" covers both and queues the prompt into
@@ -126,7 +134,8 @@ Cache miss: 21,715 tokens rewritten ($0.22), 9,983 read
 - Causes: changed, added, removed or reordered system prompt sections, with
   the first changed line; added (`+`), removed (`-`) or redefined (`~`) tools;
   compaction; edits to earlier context; a model change; idle time beyond the
-  cache lifetime, counting Pi's cache warming as use.
+  cache lifetime, counting Pi's cache warming as use; on pi-claude-bridge also
+  a changed thinking level and a run cut off during a tool call.
 - `unknown` means the session recorded none of these.
 - No notice on a provider that reports no cache usage to Pi: there is no miss
   to measure.
@@ -178,7 +187,8 @@ that do not expose this hook cannot be captured.
 says why the guard did or did not ask, one JSON object per line: each decision on a
 guarded model with its inputs, your answer and its result, cache misses,
 settings changes and failures with their cause. Prompt text is never logged:
-errors that could quote it are reduced to their type, code and HTTP status. The
+errors that could quote it are reduced to their type, code and HTTP status,
+and causes of a miss to their first line. The
 last three monthly files are kept.
 
 ```json
@@ -193,9 +203,10 @@ below).
 - It is a prediction from session history. The provider reports the real cache
   result only in the response, so expect occasional false alarms and misses
   that were not announced.
-- Not predicted: changes to the system prompt, the tool set or the thinking
-  level, a provider answering with a different model without Pi knowing it
-  as a fallback, and provider-side eviction before the lifetime ends.
+- Not predicted: changes to the tool set; on providers other than
+  pi-claude-bridge, changes to the system prompt or the thinking level; a
+  provider answering with a different model without Pi knowing it as a
+  fallback; and provider-side eviction before the lifetime ends.
 - Cancelling a run that another extension started makes its request fail while Pi
   prepares it. Another extension that replaces the whole message list in
   `context_with_system` without reading it undoes that. The guard then aborts

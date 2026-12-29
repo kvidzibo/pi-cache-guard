@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0
+
+- On claude-bridge, the confirmation also appears when the thinking level changed since the last response, when the last run was cut off during a tool call, and when a system prompt section changed, such as rules edited before a reload. The miss notice names the first two instead of "unknown".
+- Each "cache miss" log line names its causes, without excerpts.
+
 ## 0.7.1
 
 - Cancelling a run that another extension started keeps every message that arrived while the question was open, and no longer cancels a running compaction.

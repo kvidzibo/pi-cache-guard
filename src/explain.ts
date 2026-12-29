@@ -7,7 +7,7 @@ const MIN_REWRITTEN = 20_000;
  * pi-claude-bridge feeds a tool result to its running Claude Code query, which keeps the prompt and tools it
  * started with. Other providers are sent the current prompt with every request.
  */
-const KEEPS_PROMPT = "claude-bridge";
+export const KEEPS_PROMPT = "claude-bridge";
 const SNIPPET = 80;
 
 export interface CacheMiss {
@@ -88,6 +88,14 @@ function edited(branch: any[], edit: any, index: number): number {
 	return target >= kept ? target : -1;
 }
 
+/** Whether the run ended, for example by a reboot, before every tool call of the reply at `index` got a result. */
+export function cutOff(branch: readonly any[], index: number, end = branch.length): boolean {
+	const { stopReason, content } = branch[index].message;
+	if (stopReason !== "toolUse") return false;
+	const answered = new Set(branch.slice(index + 1, end).map((entry) => entry.message?.toolCallId));
+	return (content ?? []).some((part: any) => part.type === "toolCall" && !answered.has(part.id));
+}
+
 /**
  * Index of the tool-calling reply whose running bridge query the reply at `index` continued, else -1.
  * A history rewrite, failed reply or model change starts a new query instead.
@@ -107,9 +115,25 @@ function continued(branch: any[], index: number): number {
 		const same = reply.provider === KEEPS_PROMPT && message.provider === KEEPS_PROMPT && message.model === reply.model;
 		// An edit to a result not yet delivered leaves the history the query holds intact.
 		const rewritten = edits.some((edit) => edited(branch, edit, i) >= 0 && edited(branch, edit, i) <= i);
-		return results && same && !rewritten && isReply(entry) && message.stopReason === "toolUse" ? i : -1;
+		return results && same && !rewritten && isReply(entry) && message.stopReason === "toolUse" && !cutOff(branch, i, index) ? i : -1;
 	}
 	return -1;
+}
+
+/** Index of the reply that began the bridge query of the reply at `index`: its request set the prompt and thinking level. */
+export function queryStart(branch: any[], index: number): number {
+	let start = index;
+	for (let before = index; before >= 0; before = continued(branch, before)) start = before;
+	return start;
+}
+
+/** The prompt sections that differ from what the last completed bridge query was sent, without excerpts. */
+export function changedSections(branch: any[]): string | undefined {
+	const last = branch.findLastIndex(({ type, message }) =>
+		type === "message" && message.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted");
+	if (branch[last]?.message.provider !== KEEPS_PROMPT) return;
+	const changes = promptChanges(promptBefore(branch, queryStart(branch, last)), promptBefore(branch, branch.length));
+	return [...changes].filter(([part]) => part.startsWith("section")).map(([, cause]) => cause.split("\n")[0]).join(", ") || undefined;
 }
 
 /**
@@ -142,8 +166,7 @@ export function explainCacheMiss(branch: any[], entryId: string, ttlMs: number):
 	// every change since the previous query began: those made mid-run reach the model, and
 	// miss the cache, only now.
 	if (continued(branch, end) < 0) {
-		let query = start;
-		while (continued(branch, query) >= 0) query = continued(branch, query);
+		const query = queryStart(branch, start);
 		const current = promptBefore(branch, end), recent = promptChanges(promptBefore(branch, start), current);
 		const tools: Record<string, string[]> = {};
 		for (const [part, cause] of promptChanges(promptBefore(branch, query), current)) {
@@ -153,6 +176,13 @@ export function explainCacheMiss(branch: any[], entryId: string, ttlMs: number):
 			else causes.push([title + note, ...excerpt].join("\n"));
 		}
 		for (const [note, changed] of Object.entries(tools)) causes.push(`tools changed: ${changed.join(", ")}${note}`);
+		if (now.provider === KEEPS_PROMPT && previous.provider === KEEPS_PROMPT) {
+			const level = branch[query].message.thinkingLevel;
+			if (level && now.thinkingLevel && level !== now.thinkingLevel) {
+				causes.push(`thinking level changed: ${level} → ${now.thinkingLevel}${previous.thinkingLevel === now.thinkingLevel ? " (applied late by the bridge)" : ""}`);
+			}
+			if (cutOff(branch, start, end)) causes.push("the previous run was cut off during a tool call");
+		}
 	}
 	for (let i = start + 1; i < end; i++) {
 		const entry = branch[i];

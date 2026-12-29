@@ -40,7 +40,7 @@ test("a failed request does not count as a cache write", () => {
 	assert.equal(predict(user, reply(2), user, reply(1, { stopReason: "aborted" })), undefined);
 });
 
-test("a model switch, compaction or context edit since the last response is a miss", () => {
+test("a model switch or context edit since the last response is a miss", () => {
 	assert.equal(predict(user, reply(1, { provider: "openai", model: "gpt-5" })), "the last response came from openai/gpt-5");
 	assert.equal(predict(user, reply(1, { provider: "bridge" })), "the last response came from bridge/claude-fable-5-2");
 	const select = (provider: string, modelId: string): BranchEntry => ({ type: "model_change", provider, modelId });
@@ -56,10 +56,32 @@ test("a model switch, compaction or context edit since the last response is a mi
 	const withFallback = { ...model, compat: { allowedFallbackModels: [{ provider: "anthropic", model: "claude-opus-5" }] } };
 	assert.equal(predictMiss([user, reply(1, { responseModel: "claude-opus-5" })], withFallback, 5 * MINUTE, NOW),
 		"the last response came from the fallback anthropic/claude-opus-5");
-	assert.equal(predict(user, reply(1), { type: "compaction" }, user), "the conversation was compacted");
 	assert.equal(predict(user, reply(1), { type: "context_edit" }), "earlier context was edited");
 	// Older ones are already part of the cached prefix.
 	assert.equal(predict({ type: "compaction" }, { type: "context_edit" }, user, reply(1)), undefined);
+});
+
+test("on claude-bridge, a new thinking level or a run cut off during a tool call is a miss", () => {
+	const bridge = { provider: "claude-bridge", id: "opus" };
+	const usage = { input: 2, cacheRead: 60_000, cacheWrite: 0 };
+	const at = (thinkingLevel: string, extra = {}) => reply(1, { provider: bridge.provider, model: bridge.id, usage, thinkingLevel, ...extra });
+	const call = (thinkingLevel: string, ...ids: string[]) => at(thinkingLevel, { stopReason: "toolUse", content: ids.map((id) => ({ type: "toolCall", id })) });
+	const result = (toolCallId: string): BranchEntry => ({ type: "message", message: { role: "toolResult", toolCallId } as any });
+	const next = (level: string, ...branch: BranchEntry[]) => predictMiss(branch, bridge, 5 * MINUTE, NOW, level);
+	assert.equal(next("high", user, at("medium")), "thinking level changed: medium → high");
+	assert.equal(next("medium", user, at("medium")), undefined);
+	assert.equal(predictMiss([user, reply(1, { thinkingLevel: "medium" })], model, 5 * MINUTE, NOW, "high"), undefined);
+	// A level changed during a run reaches the model only with the next query.
+	const midRun = [user, call("medium", "1"), result("1"), at("high")];
+	assert.equal(next("high", ...midRun), "thinking level changed: medium → high");
+	assert.equal(next("medium", ...midRun), undefined);
+
+	const cut = "the last run was cut off during a tool call";
+	assert.equal(next("medium", user, call("medium", "1")), cut);
+	assert.equal(next("medium", user, call("medium", "1", "2"), result("1")), cut);
+	assert.equal(next("medium", user, call("medium", "1", "2"), result("1"), user, at("medium")), undefined);
+	// Escape records a result for every call, then an aborted reply.
+	assert.equal(next("medium", user, call("medium", "1"), result("1"), at("medium", { stopReason: "aborted" })), undefined);
 });
 
 test("token counts and config", () => {
