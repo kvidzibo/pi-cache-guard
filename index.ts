@@ -144,13 +144,13 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("input", async (event, ctx) => {
 		const compacted = await compactor.hold(ctx);
+		// The prompt that asked for the compaction goes first, into its run or back to the editor.
+		if (compacted !== undefined) await setImmediate();
 		// A prompt queued during a successful compaction follows the one that asked for it, without a check of its own
 		// that could let a later one overtake it.
 		if (compacted) return;
 		if (compacted === false && event.source !== "extension") {
 			log(ctx, "queued prompt returned", { reason: "compaction did not finish" });
-			// The prompt that asked goes back to the editor first.
-			await setImmediate();
 			returnToEditor(ctx, event.text);
 			return { action: "handled" };
 		}

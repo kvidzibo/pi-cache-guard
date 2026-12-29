@@ -127,8 +127,10 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	const first = send((options) => options[0], { compact }).then((outcome) => order.push(`first ${outcome}`));
 	await Promise.race([first, offered()]);
 	assert.deepEqual(dialogs.at(-1)!.options, ["Compact and send", "Send anyway", "Switch to anthropic/claude-opus-5-5 and send", "Cancel"]);
+	let raced: string[] = [];
 	// Pi takes extra asynchronous steps to start the first queued prompt; a later one must not overtake it.
 	const second = send(never).then(async (outcome) => {
+		raced = [...order];
 		for (let step = 0; step < 20; step++) await undefined;
 		order.push(`second ${outcome}`);
 	});
@@ -138,6 +140,7 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	finish!.onComplete();
 	await Promise.all([first, second, third]);
 	assert.deepEqual([order, editor], [["first continue", "second continue", "third continue"], undefined]);
+	assert.deepEqual(raced, ["first continue"]);
 	assert.equal(extension.handlers.get("agent_start").length, 1);
 
 	// A failed compaction must not send the prompt or one queued meanwhile, nor overwrite what was typed meanwhile.
