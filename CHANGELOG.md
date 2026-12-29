@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.1
+
+- Cancelling a run that another extension started keeps every message that arrived while the question was open, and no longer cancels a running compaction.
+- Pi exits while such a question is open.
+- "Send anyway" queues your prompt when another run started meanwhile, instead of failing. When a prompt cannot be sent for that reason, it returns to the editor with a warning.
+- Questions appear one at a time.
+
 ## 0.7.0
 
 - The confirmation also appears when another extension starts a run, such as an alert or a finished background job. Cancelling stops the run before its first request and keeps the message in the transcript.

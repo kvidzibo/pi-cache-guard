@@ -99,9 +99,15 @@ images are not restored.
 
 When another extension started the run, the confirmation says so, with the type
 of its message if it has one, and the run waits for your answer. "Cancel" and Escape then stop the run before its first
-request; the message stays in the transcript, so you can continue from it later.
+request, shown as an error in the transcript. The message and any that arrived meanwhile stay in the transcript, so you
+can continue from them later. A running compaction is not affected.
 "Compact and send" is not offered, because compacting would stop the run:
 cancel, run `/compact` and tell Pi to continue instead.
+
+Questions appear one at a time. If another extension starts a run while you
+answer for your own prompt, "Send anyway" covers both and queues the prompt into
+that run. The other choices cannot be applied then: the prompt goes back to the
+editor, and the run gets its own question.
 
 ## After a miss
 

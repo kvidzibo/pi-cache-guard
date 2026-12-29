@@ -25,6 +25,11 @@ function returnToEditor(ctx: ExtensionContext, text: string) {
 	ctx.ui.setEditorText(present ? `${present}\n\n${text}` : text);
 }
 
+function notSent(ctx: ExtensionContext) {
+	log(ctx, "prompt returned", { reason: "Pi became busy" });
+	ctx.ui.notify("pi-cache-guard: Pi became busy while you were answering; prompt not sent", "warning");
+}
+
 export default function (pi: ExtensionAPI) {
 	registerDebug(pi, getAgentDir());
 	const compactor = createCompactor(pi);
@@ -32,9 +37,36 @@ export default function (pi: ExtensionAPI) {
 
 	/** An extension prompt that passed the input handler and has not started its run yet. */
 	let uncheckedPrompt = false;
+	/** What started the run that is about to begin, when that was an extension. */
+	let starting: string | undefined;
+	/** The user cancelled the current run; none of its requests may be sent. */
+	let stopped = false;
+	/** The check in progress, including its question and compaction. */
+	let checking: Promise<boolean> | undefined;
+
+	/** Runs one check at a time, so that questions never cover each other. Returns whether to send. */
+	async function confirm(ctx: ExtensionContext, startedBy?: string): Promise<boolean> {
+		// Pi waits for the run when it exits, so the run must not wait for an answer then.
+		const { signal } = ctx;
+		const aborted = new Promise<false>((resolve) => signal?.addEventListener("abort", () => resolve(false), { once: true }));
+		while (checking && !signal?.aborted) {
+			// Permission to send covers what arrived meanwhile: it joins the same request or follows it.
+			if (await Promise.race([checking.catch(() => false), aborted])) {
+				log(ctx, "not asked", { reason: "covered by the previous check", startedBy });
+				return true;
+			}
+		}
+		if (signal?.aborted) return false;
+		checking = check(ctx, startedBy);
+		try {
+			return await checking;
+		} finally {
+			checking = undefined;
+		}
+	}
 
 	/** Asks when a miss is predicted. Returns whether to send; `startedBy` names what started an already starting run. */
-	async function confirm(ctx: ExtensionContext, startedBy?: string): Promise<boolean> {
+	async function check(ctx: ExtensionContext, startedBy?: string): Promise<boolean> {
 		if (!ctx.hasUI || !ctx.model) return true;
 		let config;
 		try {
@@ -71,12 +103,16 @@ export default function (pi: ExtensionAPI) {
 			visible(`Cache guard: this request is likely to miss the prompt cache\n${current} · ${formatTokens(tokens)} tokens of context · ${reason}${startedBy ? `\nstarted by ${startedBy}` : ""}`),
 			// Compacting would abort a run that is already starting.
 			[...(!startedBy && canCompact(pi, ctx) ? [COMPACT] : []), SEND, ...switches.keys(), CANCEL],
-			{ blockedKind: "permission" },
+			{ blockedKind: "permission", signal: ctx.signal },
 		);
 		log(ctx, "answered", { choice: choice ?? "dismissed", idle: ctx.isIdle() });
 		if (choice === SEND) return true;
-		// Another prompt may have started a run while this dialog was open; compacting would abort it.
-		if (choice === COMPACT && ctx.isIdle()) {
+		// Another run may have started while this dialog was open; compacting would abort it, switching change its model.
+		if (choice && choice !== CANCEL && !startedBy && !ctx.isIdle()) {
+			notSent(ctx);
+			return false;
+		}
+		if (choice === COMPACT) {
 			try {
 				await compactor.compact(ctx);
 				log(ctx, "compacted");
@@ -87,9 +123,8 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.notify(`${message(error)}; prompt not sent`, "error");
 			}
 		}
-		// Nor change the model of such a run.
 		const fallback = choice && switches.get(choice);
-		if (fallback && (startedBy || ctx.isIdle())) {
+		if (fallback) {
 			const key = splitModelKey(fallback);
 			const model = key && ctx.modelRegistry.find(key.provider, key.id);
 			let switched = false;
@@ -126,20 +161,46 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		if (await confirm(ctx)) {
-			// This prompt starts the next run; a returned one leaves an extension prompt that is still on its way unchecked.
-			uncheckedPrompt = false;
-			return;
+			if (ctx.isIdle()) {
+				// This prompt starts the next run; a returned one leaves an extension prompt that is still on its way unchecked.
+				uncheckedPrompt = false;
+				return;
+			}
+			// An extension started a run meanwhile. Pi rejects a prompt that was submitted while idle, so queue it.
+			if (ctx.signal) {
+				log(ctx, "prompt queued", { reason: "another run started" });
+				pi.sendUserMessage([{ type: "text", text: event.text }, ...event.images ?? []], { deliverAs: "steer", expandPromptTemplates: true });
+				return { action: "handled" };
+			}
+			notSent(ctx);
 		}
 		returnToEditor(ctx, event.text);
 		return { action: "handled" };
 	});
 
 	// Runs started by other extensions: their messages skip the input handler, and their prompts are left for here.
-	pi.on("before_agent_start", async (event, ctx) => {
-		const startedBy = event.messageType === "custom" ? event.message.customType : uncheckedPrompt ? "an extension prompt" : undefined;
+	pi.on("before_agent_start", (event) => {
+		starting = event.messageType === "custom" ? event.message.customType : uncheckedPrompt ? "an extension prompt" : undefined;
 		if (event.messageType === "user") uncheckedPrompt = false;
-		// Pi keeps the message in the transcript and stops the run before its first request.
-		if (startedBy && !await confirm(ctx, startedBy)) ctx.abort();
+	});
+	// Asked only here because the run now has an abort signal, which closes the question when Pi exits.
+	pi.on("agent_start", async (_event, ctx) => {
+		const startedBy = starting;
+		starting = undefined;
+		if (startedBy && !await confirm(ctx, startedBy)) stopped = true;
+	});
+	// ctx.abort() would drop messages that other extensions queued meanwhile and cancel a running compaction. A request
+	// that fails while it is prepared does neither: Pi records the message that started the run, then takes each queued
+	// one into the transcript the same way. Pi ignores errors thrown by handlers, so throw when it reads the messages.
+	pi.on("context_with_system", (event) => {
+		if (!stopped) return;
+		const failing = Object.defineProperty({}, "role", {
+			get() { throw new Error("pi-cache-guard: cancelled, no request sent"); },
+		}) as (typeof event.messages)[number];
+		return { messages: [...event.messages, failing] };
+	});
+	pi.on("agent_settled", () => {
+		stopped = false;
 	});
 
 	// After a miss, say why: a transcript notice that is never sent to the model.
