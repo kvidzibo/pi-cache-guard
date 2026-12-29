@@ -20,13 +20,13 @@ async function guardedSession(t: TestContext, select: (title: string, signal?: A
 		}
 		rmSync(home, { recursive: true, force: true });
 	});
-	writeFileSync(join(home, "pi-cache-guard.json"), JSON.stringify({ models: ["faux/a"], thresholdTokens: 1 }));
+	writeFileSync(join(home, "pi-cache-guard.json"), JSON.stringify({ models: ["faux/a"], thresholdTokens: 1, fallback: ["faux/b"] }));
 	writeFileSync(join(home, "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 1 } }));
 
-	const faux = fauxProvider({ provider: "faux", models: [{ id: "a" }] });
+	const faux = fauxProvider({ provider: "faux", models: [{ id: "a" }, { id: "b" }] });
 	const requests: string[] = [];
-	faux.setResponses(Array.from({ length: 5 }, () => (context: unknown) => {
-		requests.push(JSON.stringify(context));
+	faux.setResponses(Array.from({ length: 5 }, () => (context: unknown, _options: unknown, _state: unknown, model: { id: string }) => {
+		requests.push(`${model.id} ${JSON.stringify(context)}`);
 		return fauxAssistantMessage("ok");
 	}));
 	let api!: ExtensionAPI;
@@ -34,7 +34,12 @@ async function guardedSession(t: TestContext, select: (title: string, signal?: A
 		cwd: home,
 		agentDir: home,
 		additionalExtensionPaths: [fileURLToPath(new URL("../index.ts", import.meta.url))],
-		extensionFactories: [(pi) => { api = pi; pi.registerProvider(faux.provider); }],
+		extensionFactories: [(pi) => {
+			api = pi;
+			pi.registerProvider(faux.provider);
+			// Another extension that cleans up messages must not undo a cancellation.
+			pi.on("context_with_system", ({ messages }) => ({ messages: messages.filter((message) => (message as { content?: unknown }).content != null) }));
+		}],
 	});
 	await resourceLoader.reload();
 	const sessionManager = SessionManager.inMemory(home);
@@ -57,10 +62,10 @@ async function guardedSession(t: TestContext, select: (title: string, signal?: A
 		// As in Pi's terminal UI, where an extension's abort also clears the queues.
 		abortHandler: () => { session.clearQueue(); void session.abort(); },
 	});
-	const settled = async (start: () => void) => {
+	const settled = async (start: () => void | Promise<void>) => {
 		const done = Promise.withResolvers<void>();
 		const off = session.subscribe((event) => { if (event.type === "agent_settled") done.resolve(); });
-		start();
+		await start();
 		await done.promise;
 		off();
 	};
@@ -80,7 +85,11 @@ function openQuestions() {
 			most = Math.max(most, open.push(question));
 		}),
 		async next() {
-			while (!open.length) await setImmediate();
+			const deadline = Date.now() + 10_000;
+			while (!open.length) {
+				assert.ok(Date.now() < deadline, "no question appeared");
+				await setImmediate();
+			}
 			return open[0];
 		},
 		get open() { return open.length; },
@@ -105,6 +114,7 @@ test("cancelling a run that an extension starts sends no request and keeps its m
 	answer = "Send anyway";
 	await settled(() => alert("again"));
 	assert.deepEqual([requests.length, dialogs.length], [1, 3]);
+	assert.match(requests[0], /^a /);
 });
 
 test("cancelling keeps every message that arrived meanwhile and a running compaction", async (t) => {
@@ -138,6 +148,13 @@ test("cancelling keeps every message that arrived meanwhile and a running compac
 	summary.resolve();
 	assert.equal((await compacted).summary, "the summary");
 	assert.deepEqual([requests.length, kept("alert five")], [0, 1]);
+});
+
+test("switching the model of a run that an extension starts applies to its first request", async (t) => {
+	const { requests, settled, alert } = await guardedSession(t, async () => "Switch to faux/b and send");
+	await settled(() => alert("the alert"));
+	assert.equal(requests.length, 1);
+	assert.match(requests[0], /^b .*the alert/);
 });
 
 test("a typed prompt and a run started meanwhile share one question, and both are sent", async (t) => {
