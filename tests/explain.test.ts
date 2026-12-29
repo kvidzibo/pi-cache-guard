@@ -107,6 +107,14 @@ test("cache misses name the prompt, tool, history, model and idle causes", () =>
 	unknown([other, result(), swap, reply(60_500, 500), user()]);
 	const undo = system({ sections: { rules: "old" }, toolsAdded: [propose], toolsRemoved: ["pinote_add_prs"] });
 	unknown([toolUse(60_000, 500), result(), swap, reply(60_500, 500), user(), undo]);
+	// The bridge applies a new thinking level like a prompt change, and resends the history after a cut-off run.
+	const at = (thinkingLevel: string, message: any) => { message.message.thinkingLevel = thinkingLevel; return message; };
+	assert.deepEqual(explain([head, at("medium", reply(0, 60_000)), at("high", reply(8_000, 53_000))])!.causes, ["thinking level changed: medium → high"]);
+	assert.deepEqual(explain([head, at("medium", toolUse(0, 60_000)), result(), at("high", reply(60_000, 500)), user(), at("high", reply(8_000, 53_000))])!.causes,
+		["thinking level changed: medium → high (applied late by the bridge)"]);
+	const cut = toolUse(60_000, 500);
+	cut.message.content = [{ type: "toolCall", id: "1" }];
+	assert.deepEqual(explain([...base, cut, user(), reply(8_000, 53_000)])!.causes, ["the previous run was cut off during a tool call"]);
 	// Removing a section and restoring it moves it to the end of the prompt.
 	const order = [system({ sections: { rules: "old", docs: "same" } }), first, toolUse(60_000, 500), result(), system({ sections: { rules: null } })];
 	assert.deepEqual(explain([...order, reply(60_500, 500), system({ sections: { rules: "old" } }), reply(8_000, 53_000)])!.causes, ["prompt sections reordered (applied late by the bridge)"]);

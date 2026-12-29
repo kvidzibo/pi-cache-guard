@@ -5,7 +5,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { canCompact, createCompactor } from "./src/compact.ts";
 import { type Config, formatTokens, loadConfig, modelKey, splitModelKey } from "./src/config.ts";
 import { registerDebug } from "./src/debug.ts";
-import { type CacheMiss, explainCacheMiss } from "./src/explain.ts";
+import { type CacheMiss, changedSections, explainCacheMiss, KEEPS_PROMPT } from "./src/explain.ts";
 import { cause, errorType, log } from "./src/log.ts";
 import { showMenu, visible } from "./src/menu.ts";
 import { predictMiss, VIRTUAL_MODEL_API } from "./src/predict.ts";
@@ -41,11 +41,15 @@ export default function (pi: ExtensionAPI) {
 	let starting: string | undefined;
 	/** The user cancelled the current run; none of its requests may be sent. */
 	let stopped = false;
+	/** The user answered a question for the run that is about to begin; its prompt sections need no second one. */
+	let approved = false;
+	/** The current run has not been checked for changed prompt sections yet. */
+	let sectionsUnchecked = false;
 	/** The check in progress, including its question and compaction. */
 	let checking: Promise<boolean> | undefined;
 
 	/** Runs one check at a time, so that questions never cover each other. Returns whether to send. */
-	async function confirm(ctx: ExtensionContext, startedBy?: string): Promise<boolean> {
+	async function confirm(ctx: ExtensionContext, startedBy?: string, sections?: string): Promise<boolean> {
 		// Pi waits for the run when it exits, so the run must not wait for an answer then.
 		const { signal } = ctx;
 		const aborted = new Promise<false>((resolve) => signal?.addEventListener("abort", () => resolve(false), { once: true }));
@@ -57,7 +61,7 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 		if (signal?.aborted) return false;
-		checking = check(ctx, startedBy);
+		checking = check(ctx, startedBy, sections);
 		try {
 			return await checking;
 		} finally {
@@ -65,8 +69,13 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
-	/** Asks when a miss is predicted. Returns whether to send; `startedBy` names what started an already starting run. */
-	async function check(ctx: ExtensionContext, startedBy?: string): Promise<boolean> {
+	/**
+	 * Asks when a miss is predicted. Returns whether to send. `startedBy` names the extension that started an already
+	 * starting run, `sections` the prompt sections found changed in one.
+	 */
+	async function check(ctx: ExtensionContext, startedBy?: string, sections?: string): Promise<boolean> {
+		approved = false;
+		const running = !!(startedBy || sections);
 		if (!ctx.hasUI || !ctx.model) return true;
 		let config;
 		try {
@@ -93,7 +102,7 @@ export default function (pi: ExtensionAPI) {
 		if (!config.enabled) return skip("guard is off");
 		if (tokens == null) return skip("context size unknown");
 		if (tokens < config.thresholdTokens) return skip("below threshold");
-		const reason = predictMiss(ctx.sessionManager.getBranch(), ctx.model, lifetime, Date.now());
+		const reason = sections ?? predictMiss(ctx.sessionManager.getBranch(), ctx.model, lifetime, Date.now(), pi.getThinkingLevel());
 		if (!reason) return skip("cache hit expected");
 
 		// Switching misses the cache too, but at the fallback model's price.
@@ -102,13 +111,13 @@ export default function (pi: ExtensionAPI) {
 		const choice = await ctx.ui.select(
 			visible(`Cache guard: this request is likely to miss the prompt cache\n${current} · ${formatTokens(tokens)} tokens of context · ${reason}${startedBy ? `\nstarted by ${startedBy}` : ""}`),
 			// Compacting would abort a run that is already starting.
-			[...(!startedBy && canCompact(pi, ctx) ? [COMPACT] : []), SEND, ...switches.keys(), CANCEL],
+			[...(!running && canCompact(pi, ctx) ? [COMPACT] : []), SEND, ...switches.keys(), CANCEL],
 			{ blockedKind: "permission", signal: ctx.signal },
 		);
 		log(ctx, "answered", { choice: choice ?? "dismissed", idle: ctx.isIdle() });
-		if (choice === SEND) return true;
+		if (choice === SEND) return approved = true;
 		// Another run may have started while this dialog was open; compacting would abort it, switching change its model.
-		if (choice && choice !== CANCEL && !startedBy && !ctx.isIdle()) {
+		if (choice && choice !== CANCEL && !running && !ctx.isIdle()) {
 			notSent(ctx);
 			return false;
 		}
@@ -116,7 +125,7 @@ export default function (pi: ExtensionAPI) {
 			try {
 				await compactor.compact(ctx);
 				log(ctx, "compacted");
-				return true;
+				return approved = true;
 			} catch (error) {
 				const cancelled = error instanceof Error && error.message === "Compaction cancelled";
 				log(ctx, cancelled ? "compaction cancelled" : "compaction failed", cancelled ? {} : errorType(error));
@@ -136,7 +145,7 @@ export default function (pi: ExtensionAPI) {
 				error = cause(thrown);
 			}
 			log(ctx, switched ? "switched" : "switch failed", { from: current, to: fallback, ...(!switched && { error }) });
-			if (switched) return true;
+			if (switched) return approved = true;
 			ctx.ui.notify(visible(`pi-cache-guard: cannot switch to ${fallback}; prompt not sent`), "error");
 		}
 		return false;
@@ -180,14 +189,27 @@ export default function (pi: ExtensionAPI) {
 
 	// Runs started by other extensions: their messages skip the input handler, and their prompts are left for here.
 	pi.on("before_agent_start", (event) => {
+		sectionsUnchecked = true;
 		starting = event.messageType === "custom" ? event.message.customType : uncheckedPrompt ? "an extension prompt" : undefined;
 		if (event.messageType === "user") uncheckedPrompt = false;
 	});
 	// Asked only here because the run now has an abort signal, which closes the question when Pi exits.
 	pi.on("agent_start", async (_event, ctx) => {
+		if (starting && !await confirm(ctx, starting)) stopped = true;
+	});
+	// Pi compares the prompt sections only once a run starts, and records a change ahead of the message that started
+	// it. Asked at that message, because the model is fixed right after it: a switch still applies to the first request.
+	pi.on("message_end", async (event, ctx) => {
+		if (!sectionsUnchecked || event.message.role === "system") return;
+		sectionsUnchecked = false;
 		const startedBy = starting;
 		starting = undefined;
-		if (startedBy && !await confirm(ctx, startedBy)) stopped = true;
+		if (approved || stopped || ctx.model?.provider !== KEEPS_PROMPT) {
+			approved = false;
+			return;
+		}
+		const sections = changedSections(ctx.sessionManager.getBranch());
+		if (sections && !await confirm(ctx, startedBy, sections)) stopped = true;
 	});
 	// ctx.abort() would drop messages that other extensions queued meanwhile and cancel a running compaction. A request
 	// that fails while it is prepared does neither: Pi records the message that started the run, then takes each queued
@@ -245,8 +267,8 @@ export default function (pi: ExtensionAPI) {
 		const model = (answered.responseModel && ctx.modelRegistry.find(answered.provider, answered.responseModel)) || ctx.modelRegistry.find(answered.provider, answered.model);
 		const miss = explainCacheMiss(branch, event.messageEntryId, lifetimeMs(config, model));
 		if (!miss) return;
-		// The causes can quote prompt text; they stay in the session file.
-		log(ctx, "cache miss", { model: `${answered.provider}/${answered.model}`, rewritten: miss.rewritten, read: miss.read, cost: miss.cost });
+		// Below its first line a cause can quote prompt text, which stays in the session file.
+		log(ctx, "cache miss", { model: `${answered.provider}/${answered.model}`, rewritten: miss.rewritten, read: miss.read, cost: miss.cost, causes: miss.causes.map((cause) => cause.split("\n")[0]) });
 		return { entries: [...event.entries, { type: "custom", customType: "cache-miss", data: miss }] };
 	});
 

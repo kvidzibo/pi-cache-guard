@@ -9,7 +9,7 @@ import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, type ExtensionAPI, ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 
 /** A real session on a guarded model whose cache has expired. `dialogs` collects the questions, `answer` settles them. */
-async function guardedSession(t: TestContext, select: (title: string, signal?: AbortSignal) => Promise<string | undefined>) {
+async function guardedSession(t: TestContext, select: (title: string, signal?: AbortSignal) => Promise<string | undefined>, provider = "faux") {
 	const home = mkdtempSync(join(tmpdir(), "pi-cache-guard-session-"));
 	const previous = { PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR, XDG_STATE_HOME: process.env.XDG_STATE_HOME };
 	process.env.PI_CODING_AGENT_DIR = process.env.XDG_STATE_HOME = home;
@@ -20,10 +20,10 @@ async function guardedSession(t: TestContext, select: (title: string, signal?: A
 		}
 		rmSync(home, { recursive: true, force: true });
 	});
-	writeFileSync(join(home, "pi-cache-guard.json"), JSON.stringify({ models: ["faux/a"], thresholdTokens: 1, fallback: ["faux/b"] }));
+	writeFileSync(join(home, "pi-cache-guard.json"), JSON.stringify({ models: [`${provider}/a`], thresholdTokens: 1, fallback: [`${provider}/b`] }));
 	writeFileSync(join(home, "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 1 } }));
 
-	const faux = fauxProvider({ provider: "faux", models: [{ id: "a" }, { id: "b" }] });
+	const faux = fauxProvider({ provider, models: [{ id: "a" }, { id: "b" }] });
 	const requests: string[] = [];
 	faux.setResponses(Array.from({ length: 5 }, () => (context: unknown, _options: unknown, _state: unknown, model: { id: string }) => {
 		requests.push(`${model.id} ${JSON.stringify(context)}`);
@@ -46,7 +46,7 @@ async function guardedSession(t: TestContext, select: (title: string, signal?: A
 	const timestamp = Date.now() - 12 * 60_000;
 	const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
 	sessionManager.appendMessage({ role: "user", content: "hello", timestamp });
-	sessionManager.appendMessage({ ...fauxAssistantMessage("hi"), provider: "faux", model: "a", timestamp, usage: { input: 9000, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 9005, cost } });
+	sessionManager.appendMessage({ ...fauxAssistantMessage("hi"), provider, model: "a", timestamp, usage: { input: 9000, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 9005, cost } });
 	const { session } = await createAgentSession({
 		cwd: home, agentDir: home, resourceLoader, sessionManager, tools: [], model: faux.getModel("a"),
 		modelRuntime: await ModelRuntime.create({ authPath: join(home, "auth.json"), modelsPath: null }),
@@ -150,6 +150,35 @@ test("cancelling keeps every message that arrived meanwhile and a running compac
 	summary.resolve();
 	assert.equal((await compacted).summary, "the summary");
 	assert.deepEqual([requests.length, kept("alert five")], [0, 1]);
+});
+
+test("a changed prompt section is asked about before the first request of claude-bridge only", async (t) => {
+	for (const provider of ["claude-bridge", "faux"]) {
+		const dialogs: string[] = [];
+		let answer = "Send anyway", section = "old";
+		const { api, session, requests, settled, kept, alert } = await guardedSession(t, async (title) => { dialogs.push(title); return answer; }, provider);
+		api.on("before_agent_start", ({ systemPromptOptions }) => { systemPromptOptions.sections.guidance = section; });
+		// The first prompt asks once, about the idle time, although it also adds sections.
+		await settled(() => session.prompt("first"));
+		await settled(() => session.prompt("unchanged"));
+		assert.deepEqual([dialogs.length, requests.length], [1, 2]);
+
+		section = "new";
+		answer = "Cancel";
+		await settled(() => session.prompt("cancelled prompt"));
+		if (provider === "faux") {
+			assert.deepEqual([dialogs.length, requests.length], [1, 3]);
+			continue;
+		}
+		assert.match(dialogs[1], /prompt section changed: guidance$/);
+		assert.deepEqual([requests.length, kept("cancelled prompt")], [2, 1]);
+		// Not sent yet, so it still counts, also for a run that an extension starts.
+		answer = "Switch to claude-bridge/b and send";
+		await settled(() => alert("the alert"));
+		assert.match(dialogs[2], /prompt section changed: guidance\nstarted by watcher$/);
+		assert.equal(requests.length, 3);
+		assert.match(requests[2], /^b .*the alert/);
+	}
 });
 
 test("switching the model of a run that an extension starts applies to its first request", async (t) => {

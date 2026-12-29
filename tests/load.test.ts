@@ -38,6 +38,7 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	const switched: unknown[] = [];
 	let canSwitch = true;
 	result.runtime.getSettings = () => ({ compaction: { keepRecentTokens: 10 } });
+	result.runtime.getThinkingLevel = () => "medium";
 	result.runtime.setModel = async (model: unknown) => { switched.push(model); return canSwitch; };
 
 	const input = extension.handlers.get("input")[0];
