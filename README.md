@@ -97,8 +97,8 @@ sends the prompt. A fallback model starts with a cache miss of its own, at
 its own price. "Cancel" and Escape put the prompt back in the editor; attached
 images are not restored.
 
-When another extension started the run, the confirmation names it, and the run
-waits for your answer. "Cancel" and Escape then stop the run before its first
+When another extension started the run, the confirmation says so, with the type
+of its message if it has one, and the run waits for your answer. "Cancel" and Escape then stop the run before its first
 request; the message stays in the transcript, so you can continue from it later.
 "Compact and send" is not offered, because compacting would stop the run:
 cancel, run `/compact` and tell Pi to continue instead.

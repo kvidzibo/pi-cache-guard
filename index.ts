@@ -121,8 +121,15 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (!ctx.isIdle()) return;
 		// Checked in before_agent_start: the text of an extension does not belong in the editor.
-		uncheckedPrompt = event.source === "extension";
-		if (uncheckedPrompt || await confirm(ctx)) return;
+		if (event.source === "extension") {
+			uncheckedPrompt = true;
+			return;
+		}
+		if (await confirm(ctx)) {
+			// This prompt starts the next run; a returned one leaves an extension prompt that is still on its way unchecked.
+			uncheckedPrompt = false;
+			return;
+		}
 		returnToEditor(ctx, event.text);
 		return { action: "handled" };
 	});

@@ -186,7 +186,9 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	assert.equal(editor, undefined);
 	history = [];
 	// A prompt sent by an extension is asked about there too, but one that the input handler checked is not asked about twice.
+	// A typed prompt cancelled meanwhile does not let it through.
 	assert.equal(await send(never, {}, { source: "extension" }), "continue");
+	assert.equal(await send(() => undefined), "handled");
 	assert.equal(await start((options) => options.at(-1), { messageType: "user", prompt: "go" }), true);
 	assert.match(dialogs.at(-1)!.title, /started by an extension prompt$/);
 	assert.equal(await send((options) => options[0]), "continue");
