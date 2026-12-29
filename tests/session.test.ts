@@ -37,8 +37,8 @@ async function guardedSession(t: TestContext, select: (title: string, signal?: A
 		extensionFactories: [(pi) => {
 			api = pi;
 			pi.registerProvider(faux.provider);
-			// Another extension that cleans up messages must not undo a cancellation.
-			pi.on("context_with_system", ({ messages }) => ({ messages: messages.filter((message) => (message as { content?: unknown }).content != null) }));
+			// Another extension that trims messages must not undo a cancellation.
+			pi.on("context_with_system", ({ messages }) => ({ messages: messages.slice(0, 50) }));
 		}],
 	});
 	await resourceLoader.reload();
@@ -52,9 +52,11 @@ async function guardedSession(t: TestContext, select: (title: string, signal?: A
 		modelRuntime: await ModelRuntime.create({ authPath: join(home, "auth.json"), modelsPath: null }),
 	});
 	t.after(() => session.dispose());
+	const editor = { text: "" };
+	const notices: string[] = [];
 	const uiContext = {
 		select: (title: string, _options: string[], options?: { signal?: AbortSignal }) => select(title, options?.signal),
-		notify: () => {}, getEditorText: () => "", setEditorText: () => {},
+		notify: (text: string) => { notices.push(text); }, getEditorText: () => editor.text, setEditorText: (text: string) => { editor.text = text; },
 	};
 	await session.bindExtensions({
 		uiContext: uiContext as any,
@@ -71,7 +73,7 @@ async function guardedSession(t: TestContext, select: (title: string, signal?: A
 	};
 	const kept = (text: string) => sessionManager.getBranch().filter((entry) => JSON.stringify(entry).includes(text)).length;
 	const alert = (content: string, deliverAs?: "followUp") => api.sendMessage({ customType: "watcher", content, display: true }, { triggerTurn: true, deliverAs });
-	return { api, session, sessionManager, requests, settled, kept, alert };
+	return { api, session, requests, settled, kept, alert, editor, notices };
 }
 
 /** Questions that stay open until the test answers them. */
@@ -171,6 +173,28 @@ test("a typed prompt and a run started meanwhile share one question, and both ar
 	assert.deepEqual([questions.most, questions.open, kept("typed prompt"), kept("the alert")], [1, 0, 1, 1]);
 	assert.match(requests.at(-1)!, /typed prompt/);
 	assert.match(requests.at(-1)!, /the alert/);
+});
+
+test("a typed prompt that is not sent returns to the editor, and the run started meanwhile gets its own question", async (t) => {
+	for (const choice of ["Cancel", "Compact and send", "Switch to faux/b and send"]) {
+		const questions = openQuestions();
+		const { session, requests, settled, kept, alert, editor, notices } = await guardedSession(t, questions.select);
+		await settled(async () => {
+			const typed = session.prompt("typed prompt");
+			const question = await questions.next();
+			alert("the alert");
+			await pause();
+			question.answer(choice);
+			await typed;
+			assert.deepEqual([editor.text, notices.length], ["typed prompt", choice === "Cancel" ? 0 : 1]);
+			const own = await questions.next();
+			assert.match(own.title, /started by watcher$/);
+			assert.equal(requests.length, 0);
+			own.answer("Send anyway");
+		});
+		assert.deepEqual([questions.most, requests.length, kept("typed prompt"), kept("the alert")], [1, 1, 0, 1]);
+		assert.match(requests[0], /^a .*the alert/);
+	}
 });
 
 test("aborting the session, as Pi does on exit, ends a run that waits for an answer", async (t) => {

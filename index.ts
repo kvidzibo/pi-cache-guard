@@ -191,16 +191,20 @@ export default function (pi: ExtensionAPI) {
 	});
 	// ctx.abort() would drop messages that other extensions queued meanwhile and cancel a running compaction. A request
 	// that fails while it is prepared does neither: Pi records the message that started the run, then takes each queued
-	// one into the transcript the same way. Pi ignores errors thrown by handlers, so throw when it reads the messages,
-	// whichever property is read first.
+	// one into the transcript the same way. Pi ignores errors thrown by handlers, so throw when anything reads the list.
+	// A later handler that trims or filters it fails too and leaves it in place.
 	pi.on("context_with_system", (event) => {
 		if (!stopped) return;
-		const failing = new Proxy({} as (typeof event.messages)[number], {
-			get() { throw new Error("pi-cache-guard: cancelled, no request sent"); },
+		const messages = new Proxy(event.messages, {
+			get(target, key) {
+				// Pi checks right away that the system message is still first.
+				if (key === "0") return target[0];
+				throw new Error("pi-cache-guard: cancelled, no request sent");
+			},
 		});
-		return { messages: [...event.messages, failing] };
+		return { messages };
 	});
-	// Another extension may have removed that message; not sending matters more than what ctx.abort() drops.
+	// A later handler may have replaced the list unread; not sending matters more than what ctx.abort() drops.
 	pi.on("before_provider_request", (_event, ctx) => {
 		if (!stopped) return;
 		log(ctx, "aborted", { reason: "a cancelled request was about to be sent" });
