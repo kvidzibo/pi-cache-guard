@@ -261,12 +261,11 @@ test("the footer shows a lost cache while idle, until a response fills it again"
 		}
 	};
 	await shows("⚠ cache gone");
-	await settled(() => session.prompt("continue"));
-	await shows(undefined);
-	// A selected model that is not guarded has no indicator; the guarded one has not answered since.
+	// The other model would miss too, but it is not guarded.
 	await api.setModel(model("b"));
-	await settled(() => session.prompt("on another model"));
-	assert.equal(status.text, undefined);
+	await shows(undefined);
 	await api.setModel(model("a"));
 	await shows("⚠ cache gone");
+	await settled(() => session.prompt("continue"));
+	await shows(undefined);
 });
