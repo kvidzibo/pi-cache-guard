@@ -54,7 +54,9 @@ async function guardedSession(t: TestContext, select: (title: string, signal?: A
 	t.after(() => session.dispose());
 	const editor = { text: "" };
 	const notices: string[] = [];
+	const status: { text?: string } = {};
 	const uiContext = {
+		theme: { fg: (_color: string, text: string) => text }, setStatus: (_key: string, text?: string) => { status.text = text; },
 		select: (title: string, _options: string[], options?: { signal?: AbortSignal }) => select(title, options?.signal),
 		notify: (text: string) => { notices.push(text); }, getEditorText: () => editor.text, setEditorText: (text: string) => { editor.text = text; },
 	};
@@ -73,7 +75,7 @@ async function guardedSession(t: TestContext, select: (title: string, signal?: A
 	};
 	const kept = (text: string) => sessionManager.getBranch().filter((entry) => JSON.stringify(entry).includes(text)).length;
 	const alert = (content: string, deliverAs?: "followUp") => api.sendMessage({ customType: "watcher", content, display: true }, { triggerTurn: true, deliverAs });
-	return { api, session, requests, settled, kept, alert, editor, notices };
+	return { api, session, requests, settled, kept, alert, editor, notices, status, model: (id: string) => faux.getModel(id)! };
 }
 
 /** Questions that stay open until the test answers them. */
@@ -247,4 +249,24 @@ test("aborting the session, as Pi does on exit, ends a run that waits for an ans
 	assert.deepEqual([requests.length, questions.open, kept("another alert")], [0, 1, 1]);
 	question.answer("Cancel");
 	await typed;
+});
+
+test("the footer shows a lost cache while idle, until a response fills it again", async (t) => {
+	const { api, session, settled, status, model } = await guardedSession(t, async () => "Send anyway");
+	const shows = async (text: string | undefined) => {
+		const deadline = Date.now() + 10_000;
+		while (status.text !== text) {
+			assert.ok(Date.now() < deadline, `status stayed ${status.text}`);
+			await setTimeout(20);
+		}
+	};
+	await shows("⚠ cache gone");
+	await settled(() => session.prompt("continue"));
+	await shows(undefined);
+	// A selected model that is not guarded has no indicator; the guarded one has not answered since.
+	await api.setModel(model("b"));
+	await settled(() => session.prompt("on another model"));
+	assert.equal(status.text, undefined);
+	await api.setModel(model("a"));
+	await shows("⚠ cache gone");
 });
