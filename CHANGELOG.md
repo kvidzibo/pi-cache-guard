@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.0
+
+- The footer shows `⚠ cache gone` while Pi is idle and the next prompt on a guarded model would be asked about.
+
 ## 0.8.0
 
 - On claude-bridge, the confirmation also appears when the thinking level changed since the last response, when the last run was cut off during a tool call, and when a system prompt section changed, such as rules edited before a reload. The miss notice names the first two instead of "unknown".

@@ -15,6 +15,7 @@ const DEFAULT_LIFETIME_MS = 300_000;
 const COMPACT = "Compact and send";
 const SEND = "Send anyway";
 const CANCEL = "Cancel";
+const INDICATOR_INTERVAL_MS = 1000;
 const lifetimeMs = (config: Config, model: Parameters<typeof getPromptCacheTtlMs>[0] | undefined) =>
 	config.cacheLifetimeSeconds !== undefined ? config.cacheLifetimeSeconds * 1000 : (model && getPromptCacheTtlMs(model)) ?? DEFAULT_LIFETIME_MS;
 const message = (error: unknown) => visible(`pi-cache-guard: ${error instanceof Error ? error.message : String(error)}`).replaceAll("\n", " ");
@@ -47,6 +48,17 @@ export default function (pi: ExtensionAPI) {
 	let sectionsUnchecked = false;
 	/** The check in progress, including its question and compaction. */
 	let checking: Promise<boolean> | undefined;
+
+	/** Why the next request on a guarded model is expected to miss the cache, or why there is nothing to ask about. */
+	function assess(ctx: ExtensionContext, config: Config, model: NonNullable<ExtensionContext["model"]>, lifetime: number, sections?: string):
+		{ tokens?: number | null; skip: string; reason?: undefined } | { tokens: number; skip?: undefined; reason: string } {
+		const tokens = ctx.getContextUsage()?.tokens;
+		if (!config.enabled) return { tokens, skip: "guard is off" };
+		if (tokens == null) return { tokens, skip: "context size unknown" };
+		if (tokens < config.thresholdTokens) return { tokens, skip: "below threshold" };
+		const reason = sections ?? predictMiss(ctx.sessionManager.getBranch(), model, lifetime, Date.now(), pi.getThinkingLevel());
+		return reason ? { tokens, reason } : { tokens, skip: "cache hit expected" };
+	}
 
 	/** Runs one check at a time, so that questions never cover each other. Returns whether to send. */
 	async function confirm(ctx: ExtensionContext, startedBy?: string, sections?: string): Promise<boolean> {
@@ -92,18 +104,13 @@ export default function (pi: ExtensionAPI) {
 		}
 		const current = modelKey(ctx.model);
 		if (!config.models.includes(current)) return true;
-		const tokens = ctx.getContextUsage()?.tokens;
 		const lifetime = lifetimeMs(config, ctx.model);
+		const { tokens, skip, reason } = assess(ctx, config, ctx.model, lifetime, sections);
 		const inputs = { model: current, tokens, threshold: config.thresholdTokens, lifetimeSeconds: lifetime / 1000, ...(startedBy && { startedBy }) };
-		const skip = (reason: string) => {
-			log(ctx, "not asked", { reason, ...inputs });
+		if (skip !== undefined) {
+			log(ctx, "not asked", { reason: skip, ...inputs });
 			return true;
-		};
-		if (!config.enabled) return skip("guard is off");
-		if (tokens == null) return skip("context size unknown");
-		if (tokens < config.thresholdTokens) return skip("below threshold");
-		const reason = sections ?? predictMiss(ctx.sessionManager.getBranch(), ctx.model, lifetime, Date.now(), pi.getThinkingLevel());
-		if (!reason) return skip("cache hit expected");
+		}
 
 		// Switching misses the cache too, but at the fallback model's price.
 		const switches = new Map(config.fallback.filter((key) => key !== current).map((key) => [`Switch to ${visible(key)} and send`, key]));
@@ -235,6 +242,35 @@ export default function (pi: ExtensionAPI) {
 	pi.on("agent_settled", () => {
 		stopped = false;
 	});
+
+	// While Pi is idle, the footer shows that the next prompt would be asked about. Polled, because the lifetime ends and
+	// Pi refreshes the cache without an event.
+	let indicator: NodeJS.Timeout | undefined;
+	let indicated: string | undefined;
+	async function updateIndicator(ctx: ExtensionContext) {
+		try {
+			// The input gate reports a broken config.
+			const config = await loadConfig(getAgentDir()).catch(() => undefined);
+			const { model } = ctx;
+			const reason = config && model && config.models.includes(modelKey(model)) && ctx.isIdle()
+				? assess(ctx, config, model, lifetimeMs(config, model)).reason : undefined;
+			if (!reason !== !indicated) {
+				ctx.ui.setStatus("pi-cache-guard", reason && ctx.ui.theme.fg("warning", "⚠ cache gone"));
+				if (reason) log(ctx, "cache gone shown", { reason, model: model && modelKey(model) });
+			}
+			indicated = reason;
+		} catch (error) {
+			// A replaced session invalidates its context; nothing is logged then.
+			clearInterval(indicator);
+			log(ctx, "indicator stopped", { error: cause(error) });
+		}
+	}
+	pi.on("session_start", (_event, ctx) => {
+		if (!ctx.hasUI) return;
+		indicator = setInterval(() => void updateIndicator(ctx), INDICATOR_INTERVAL_MS);
+		indicator.unref();
+	});
+	pi.on("session_shutdown", () => clearInterval(indicator));
 
 	// After a miss, say why: a transcript notice that is never sent to the model.
 	pi.registerEntryRenderer<CacheMiss>("cache-miss", (entry, _options, theme) => {

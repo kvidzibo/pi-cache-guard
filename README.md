@@ -37,7 +37,7 @@ Run `/pi-cache-guard` (TUI only):
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| Guard | on | Turns the confirmation and the miss notice on or off. |
+| Guard | on | Turns the confirmation, the footer indicator and the miss notice on or off. |
 | Guarded models | none | Models to ask about and to explain misses for, picked from the models available to you. Other models are never interrupted. |
 | Context threshold | 100k tokens | Ask only when the context is at least this large. Accepts `100000`, `100k`, `1.5m`. |
 | Fallback models | none | Each adds "Switch to … and send" to the confirmation, in the order you picked them. |
@@ -116,6 +116,15 @@ Questions appear one at a time. If another extension starts a run while you
 answer for your own prompt, "Send anyway" covers both and queues the prompt into
 that run. The other choices cannot be applied then: the prompt goes back to the
 editor, and the run gets its own question.
+
+## Before you type
+
+While Pi is idle, the footer shows `⚠ cache gone` when the next prompt would be
+asked about: the current model is guarded, the context is at or above the
+threshold, and a miss is predicted. It goes away within a second or so once the
+cache is in use again, or when you compact or switch to an unguarded model.
+A changed system prompt section is not shown here: Pi compares those only when a
+run starts.
 
 ## After a miss
 
