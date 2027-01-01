@@ -1,6 +1,6 @@
 {
   "name": "@kvidzibo/pi-cache-guard",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Cache guard for Pi: confirm before a large-context request on a guarded model misses the prompt cache.",
   "type": "module",
   "license": "MIT",

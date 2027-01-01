@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.0
+
+- An extension that already decided about a cache miss can start a run without a question: `details: { cacheMissDecided: true }` on the message that starts it.
+
 ## 0.9.0
 
 - The footer shows `⚠ cache gone` while Pi is idle and the next prompt on a guarded model would be asked about.
