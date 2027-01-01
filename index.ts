@@ -42,9 +42,11 @@ export default function (pi: ExtensionAPI) {
 	let uncheckedPrompt = false;
 	/** What started the run that is about to begin, when that was an extension. */
 	let starting: string | undefined;
+	/** The sender of the message that started the last run decided about a cache miss. */
+	let decided = false;
 	/** The user cancelled the current run; none of its requests may be sent. */
 	let stopped = false;
-	/** The user, or the extension that starts the run, decided about the run that is about to begin; its prompt sections need no question. */
+	/** The user answered a question for the run that is about to begin; its prompt sections need no second one. */
 	let approved = false;
 	/** The current run has not been checked for changed prompt sections yet. */
 	let sectionsUnchecked = false;
@@ -111,6 +113,10 @@ export default function (pi: ExtensionAPI) {
 		const inputs = { model: current, tokens, threshold: config.thresholdTokens, lifetimeSeconds: lifetime / 1000, ...(startedBy && { startedBy }) };
 		if (skip !== undefined) {
 			log(ctx, "not asked", { reason: skip, ...inputs });
+			return true;
+		}
+		if (running && decided) {
+			log(ctx, "not asked", { reason: "the sender already decided", miss: reason, ...inputs });
 			return true;
 		}
 
@@ -197,15 +203,11 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// Runs started by other extensions: their messages skip the input handler, and their prompts are left for here.
-	pi.on("before_agent_start", (event, ctx) => {
+	pi.on("before_agent_start", (event) => {
 		sectionsUnchecked = true;
 		starting = event.messageType === "custom" ? event.message.customType : uncheckedPrompt ? "an extension prompt" : undefined;
+		decided = event.messageType === "custom" && senderDecided(event.message.details);
 		if (event.messageType === "user") uncheckedPrompt = false;
-		else if (senderDecided(event.message.details)) {
-			log(ctx, "not asked", { reason: "the sender already decided", startedBy: starting });
-			approved = true;
-			starting = undefined;
-		}
 	});
 	// Asked only here because the run now has an abort signal, which closes the question when Pi exits.
 	pi.on("agent_start", async (_event, ctx) => {

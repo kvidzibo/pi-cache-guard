@@ -198,7 +198,7 @@ test("a run whose sender already decided about the cache miss starts without a q
 	await settled(decided);
 	assert.deepEqual([dialogs.length, requests.length], [0, 2]);
 	const folder = join(process.env.XDG_STATE_HOME!, "pi-cache-guard");
-	assert.match(readdirSync(folder).map((name) => readFileSync(join(folder, name), "utf8")).join(""), /"not asked","reason":"the sender already decided","startedBy":"watcher"/);
+	assert.match(readdirSync(folder).map((name) => readFileSync(join(folder, name), "utf8")).join(""), /"not asked","reason":"the sender already decided","miss":"idle for 12m.*"startedBy":"watcher"/);
 
 	section = "other words";
 	await settled(() => alert("undecided"));
