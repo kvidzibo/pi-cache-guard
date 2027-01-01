@@ -187,6 +187,25 @@ test("a changed prompt section is asked about before the first request of claude
 	}
 });
 
+test("a run whose sender already decided about the cache miss starts without a question, the next one does not", async (t) => {
+	const dialogs: string[] = [];
+	let section = "old words";
+	const { api, requests, settled, alert } = await guardedSession(t, async (title) => { dialogs.push(title); return "Send anyway"; }, "claude-bridge");
+	api.on("before_agent_start", ({ systemPromptOptions }) => { systemPromptOptions.sections.guidance = section; });
+	const decided = () => api.sendMessage({ customType: "watcher", content: "the alert", display: true, details: { cacheMissDecided: true } }, { triggerTurn: true });
+	await settled(decided); // Idle for too long.
+	section = "new words";
+	await settled(decided);
+	assert.deepEqual([dialogs.length, requests.length], [0, 2]);
+	const folder = join(process.env.XDG_STATE_HOME!, "pi-cache-guard");
+	assert.match(readdirSync(folder).map((name) => readFileSync(join(folder, name), "utf8")).join(""), /"not asked","reason":"the sender already decided","miss":"idle for 12m.*"startedBy":"watcher"/);
+
+	section = "other words";
+	await settled(() => alert("undecided"));
+	assert.match(dialogs[0], /prompt section changed: guidance\nstarted by watcher$/);
+	assert.deepEqual([dialogs.length, requests.length], [1, 3]);
+});
+
 test("switching the model of a run that an extension starts applies to its first request", async (t) => {
 	const { requests, settled, alert } = await guardedSession(t, async () => "Switch to faux/b and send");
 	await settled(() => alert("the alert"));

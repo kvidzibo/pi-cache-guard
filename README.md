@@ -108,6 +108,18 @@ can continue from them later. A running compaction is not affected.
 "Compact and send" is not offered, because compacting would stop the run:
 cancel, run `/compact` and tell Pi to continue instead.
 
+An extension that already weighed a cache miss can start its run without a
+question, by saying so in the details of the message:
+
+```ts
+pi.sendMessage(
+  { customType: "my-extension", content, display: true, details: { cacheMissDecided: true } },
+  { triggerTurn: true },
+);
+```
+
+This counts for that run only, also for changed prompt sections, and is logged.
+
 Pi finds changed prompt sections only once a run has started, so that question
 works the same way for your own prompts: "Compact and send" is not offered, and
 "Cancel" keeps the prompt in the transcript instead of the editor.

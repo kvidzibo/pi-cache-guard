@@ -18,6 +18,8 @@ const CANCEL = "Cancel";
 const INDICATOR_INTERVAL_MS = 1000;
 const lifetimeMs = (config: Config, model: Parameters<typeof getPromptCacheTtlMs>[0] | undefined) =>
 	config.cacheLifetimeSeconds !== undefined ? config.cacheLifetimeSeconds * 1000 : (model && getPromptCacheTtlMs(model)) ?? DEFAULT_LIFETIME_MS;
+/** An extension that weighed a cache miss itself says so in the details of the message that starts its run. */
+const senderDecided = (details: unknown) => (details as { cacheMissDecided?: unknown } | undefined)?.cacheMissDecided === true;
 const message = (error: unknown) => visible(`pi-cache-guard: ${error instanceof Error ? error.message : String(error)}`).replaceAll("\n", " ");
 
 /** Gives a prompt back instead of dropping it, below anything already there. */
@@ -40,6 +42,8 @@ export default function (pi: ExtensionAPI) {
 	let uncheckedPrompt = false;
 	/** What started the run that is about to begin, when that was an extension. */
 	let starting: string | undefined;
+	/** The sender of the message that started the last run decided about a cache miss. */
+	let decided = false;
 	/** The user cancelled the current run; none of its requests may be sent. */
 	let stopped = false;
 	/** The user answered a question for the run that is about to begin; its prompt sections need no second one. */
@@ -109,6 +113,10 @@ export default function (pi: ExtensionAPI) {
 		const inputs = { model: current, tokens, threshold: config.thresholdTokens, lifetimeSeconds: lifetime / 1000, ...(startedBy && { startedBy }) };
 		if (skip !== undefined) {
 			log(ctx, "not asked", { reason: skip, ...inputs });
+			return true;
+		}
+		if (running && decided) {
+			log(ctx, "not asked", { reason: "the sender already decided", miss: reason, ...inputs });
 			return true;
 		}
 
@@ -198,6 +206,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("before_agent_start", (event) => {
 		sectionsUnchecked = true;
 		starting = event.messageType === "custom" ? event.message.customType : uncheckedPrompt ? "an extension prompt" : undefined;
+		decided = event.messageType === "custom" && senderDecided(event.message.details);
 		if (event.messageType === "user") uncheckedPrompt = false;
 	});
 	// Asked only here because the run now has an abort signal, which closes the question when Pi exits.
