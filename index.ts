@@ -220,7 +220,7 @@ export default function (pi: ExtensionAPI) {
 		decided = event.messageType === "custom" && senderDecided(event.message.details);
 		promptTokens = estimateTokens(event.messageType === "custom" ? event.message
 			: { role: "user", content: [{ type: "text", text: event.prompt }, ...event.images ?? []], timestamp: Date.now() });
-		if (event.messageType === "user") uncheckedPrompt = false;
+		if (event.messageType === "user") uncheckedPrompt = recoveryFailed = false;
 	});
 	// Asked only here because the run now has an abort signal, which closes the question when Pi exits.
 	pi.on("agent_start", async (_event, ctx) => {

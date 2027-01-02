@@ -229,6 +229,19 @@ test("a run that has started is compacted first and then sends the same messages
 	assert.match(last, /compaction cancelled; message not sent/);
 });
 
+test("after a cancelled compaction, compacting is offered again for a prompt but not for an alert", async (t) => {
+	const offers: boolean[] = [];
+	const { api, requests, settled, alert } = await guardedSession(t, async (_title, _signal, options) => {
+		offers.push(options!.includes("Compact and send"));
+		return offers.at(-1) ? "Compact and send" : "Cancel";
+	}, "faux", 2);
+	api.on("session_before_compact", () => ({ cancel: true }));
+	// The first has nothing to compact yet.
+	for (const content of ["a", "b", "c"]) await settled(() => alert(content));
+	await settled(() => api.sendUserMessage("d"));
+	assert.deepEqual([offers, requests.length], [[false, true, false, true], 0]);
+});
+
 test("a run whose sender already decided about the cache miss starts without a question, the next one does not", async (t) => {
 	const dialogs: string[] = [];
 	let section = "old words";
