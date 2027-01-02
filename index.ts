@@ -1,8 +1,8 @@
 import { setImmediate } from "node:timers/promises";
 import { getPromptCacheTtlMs } from "@earendil-works/pi-ai";
-import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { estimateTokens, getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import { canCompact, createCompactor } from "./src/compact.ts";
+import { canCompact, createCompactor, recoversFromOverflow } from "./src/compact.ts";
 import { type Config, formatTokens, loadConfig, modelKey, splitModelKey } from "./src/config.ts";
 import { registerDebug } from "./src/debug.ts";
 import { type CacheMiss, changedSections, explainCacheMiss, KEEPS_PROMPT } from "./src/explain.ts";
@@ -42,10 +42,16 @@ export default function (pi: ExtensionAPI) {
 	let uncheckedPrompt = false;
 	/** What started the run that is about to begin, when that was an extension. */
 	let starting: string | undefined;
+	/** Estimated size of the message that started the last run. */
+	let promptTokens = 0;
 	/** The sender of the message that started the last run decided about a cache miss. */
 	let decided = false;
-	/** The user cancelled the current run; none of its requests may be sent. */
-	let stopped = false;
+	/** None of the current run's requests may be sent: the user cancelled it, or Pi has to compact first. */
+	let stopped: "cancelled" | "compact" | undefined;
+	/** Pi is compacting, for any reason. */
+	let compacting = false;
+	/** Pi's recovery from an overflow failed. It tries again only after a user message or a response. */
+	let recoveryFailed = false;
 	/** The user answered a question for the run that is about to begin; its prompt sections need no second one. */
 	let approved = false;
 	/** The current run has not been checked for changed prompt sections yet. */
@@ -87,7 +93,7 @@ export default function (pi: ExtensionAPI) {
 
 	/**
 	 * Asks when a miss is predicted. Returns whether to send. `startedBy` names the extension that started an already
-	 * starting run, `sections` the prompt sections found changed in one.
+	 * starting run, `sections` the prompt sections found changed in one. Such a run is compacted after this returns.
 	 */
 	async function check(ctx: ExtensionContext, startedBy?: string, sections?: string): Promise<boolean> {
 		approved = false;
@@ -125,8 +131,7 @@ export default function (pi: ExtensionAPI) {
 		log(ctx, "asked", { reason, ...inputs });
 		const choice = await ctx.ui.select(
 			visible(`Cache guard: this request is likely to miss the prompt cache\n${current} · ${formatTokens(tokens)} tokens of context · ${reason}${startedBy ? `\nstarted by ${startedBy}` : ""}`),
-			// Compacting would abort a run that is already starting.
-			[...(!running && canCompact(pi, ctx) ? [COMPACT] : []), SEND, ...switches.keys(), CANCEL],
+			[...((!running || (!compacting && !recoveryFailed && recoversFromOverflow(pi, ctx, promptTokens))) && canCompact(pi, ctx) ? [COMPACT] : []), SEND, ...switches.keys(), CANCEL],
 			{ blockedKind: "permission", signal: ctx.signal },
 		);
 		log(ctx, "answered", { choice: choice ?? "dismissed", idle: ctx.isIdle() });
@@ -135,6 +140,12 @@ export default function (pi: ExtensionAPI) {
 		if (choice && choice !== CANCEL && !running && !ctx.isIdle()) {
 			notSent(ctx);
 			return false;
+		}
+		// ctx.compact() would abort a run that is already starting; let Pi do it, as after a context overflow.
+		if (choice === COMPACT && running) {
+			stopped = "compact";
+			ctx.ui.notify("pi-cache-guard: compacting because the cache is lost, not because the context is full; your message is sent afterwards", "info");
+			return true;
 		}
 		if (choice === COMPACT) {
 			try {
@@ -207,15 +218,18 @@ export default function (pi: ExtensionAPI) {
 		sectionsUnchecked = true;
 		starting = event.messageType === "custom" ? event.message.customType : uncheckedPrompt ? "an extension prompt" : undefined;
 		decided = event.messageType === "custom" && senderDecided(event.message.details);
+		promptTokens = estimateTokens(event.messageType === "custom" ? event.message
+			: { role: "user", content: [{ type: "text", text: event.prompt }, ...event.images ?? []], timestamp: Date.now() });
 		if (event.messageType === "user") uncheckedPrompt = false;
 	});
 	// Asked only here because the run now has an abort signal, which closes the question when Pi exits.
 	pi.on("agent_start", async (_event, ctx) => {
-		if (starting && !await confirm(ctx, starting)) stopped = true;
+		if (starting && !await confirm(ctx, starting)) stopped = "cancelled";
 	});
 	// Pi compares the prompt sections only once a run starts, and records a change ahead of the message that started
 	// it. Asked at that message, because the model is fixed right after it: a switch still applies to the first request.
 	pi.on("message_end", async (event, ctx) => {
+		if (event.message.role === "user" || (event.message.role === "assistant" && event.message.stopReason !== "error" && event.message.stopReason !== "length")) recoveryFailed = false;
 		if (!sectionsUnchecked || event.message.role === "system") return;
 		sectionsUnchecked = false;
 		const startedBy = starting;
@@ -225,31 +239,56 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 		const sections = changedSections(ctx.sessionManager.getBranch());
-		if (sections && !await confirm(ctx, startedBy, sections)) stopped = true;
+		if (sections && !await confirm(ctx, startedBy, sections)) stopped = "cancelled";
 	});
 	// ctx.abort() would drop messages that other extensions queued meanwhile and cancel a running compaction. A request
 	// that fails while it is prepared does neither: Pi records the message that started the run, then takes each queued
 	// one into the transcript the same way. Pi ignores errors thrown by handlers, so throw when anything reads the list.
 	// A later handler that trims or filters it fails too and leaves it in place.
+	// To compact first, the error reads like a context overflow: Pi then drops the failed reply, compacts and retries.
 	pi.on("context_with_system", (event) => {
 		if (!stopped) return;
 		const messages = new Proxy(event.messages, {
 			get(target, key) {
 				// Pi checks right away that the system message is still first.
 				if (key === "0") return target[0];
-				throw new Error("pi-cache-guard: cancelled, no request sent");
+				throw new Error(stopped === "compact" ? "pi-cache-guard: prompt is too long to send without the cache, compacting first" : "pi-cache-guard: cancelled, no request sent");
 			},
 		});
 		return { messages };
 	});
 	// A later handler may have replaced the list unread; not sending matters more than what ctx.abort() drops.
 	pi.on("before_provider_request", (_event, ctx) => {
-		if (!stopped) return;
-		log(ctx, "aborted", { reason: "a cancelled request was about to be sent" });
+		// The summary is a request too.
+		if (!stopped || (stopped === "compact" && compacting)) return;
+		log(ctx, "aborted", { reason: "a stopped request was about to be sent" });
 		ctx.abort();
 	});
-	pi.on("agent_settled", () => {
-		stopped = false;
+	function compactionFailed(ctx: ExtensionContext, aborted: boolean, details: Record<string, unknown>) {
+		const result = aborted ? "compaction cancelled" : "compaction failed";
+		log(ctx, result, details);
+		ctx.ui.notify(`pi-cache-guard: ${result}; message not sent, it stays in the transcript`, aborted ? "warning" : "error");
+	}
+	pi.on("session_before_compact", () => {
+		compacting = true;
+	});
+	pi.on("session_compact", (_event, ctx) => {
+		compacting = false;
+		if (stopped !== "compact") return;
+		stopped = undefined;
+		log(ctx, "compacted");
+	});
+	pi.on("session_compact_failed", (event, ctx) => {
+		compacting = false;
+		if (event.reason === "overflow") recoveryFailed = true;
+		if (stopped !== "compact") return;
+		// Messages that arrived meanwhile still get their turn.
+		stopped = "cancelled";
+		compactionFailed(ctx, event.aborted, event.aborted ? {} : errorType(new Error(event.errorMessage)));
+	});
+	pi.on("agent_settled", (_event, ctx) => {
+		if (stopped === "compact") compactionFailed(ctx, !!ctx.signal?.aborted, { reason: "the run ended first" });
+		stopped = undefined;
 	});
 
 	// While Pi is idle, the footer shows that the next prompt would be asked about. Polled, because the lifetime ends and

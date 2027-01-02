@@ -56,7 +56,10 @@ test("a model switch or context edit since the last response is a miss", () => {
 	const withFallback = { ...model, compat: { allowedFallbackModels: [{ provider: "anthropic", model: "claude-opus-5" }] } };
 	assert.equal(predictMiss([user, reply(1, { responseModel: "claude-opus-5" })], withFallback, 5 * MINUTE, NOW),
 		"the last response came from the fallback anthropic/claude-opus-5");
-	assert.equal(predict(user, reply(1), { type: "context_edit" }), "earlier context was edited");
+	const edit: BranchEntry = { type: "context_edit", targetId: "edited" };
+	assert.equal(predict({ ...user, id: "edited" }, reply(1), edit), "earlier context was edited");
+	// Pi drops a failed reply, which the last response did not include, before it compacts or retries.
+	assert.equal(predict(user, reply(1), user, { ...reply(0, { stopReason: "error" }), id: "edited" }, edit), undefined);
 	// Older ones are already part of the cached prefix.
 	assert.equal(predict({ type: "compaction" }, { type: "context_edit" }, user, reply(1)), undefined);
 });

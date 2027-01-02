@@ -9,7 +9,7 @@ import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, type ExtensionAPI, ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
 
 /** A real session on a guarded model whose cache has expired. `dialogs` collects the questions, `answer` settles them. */
-async function guardedSession(t: TestContext, select: (title: string, signal?: AbortSignal) => Promise<string | undefined>, provider = "faux") {
+async function guardedSession(t: TestContext, select: (title: string, signal?: AbortSignal, options?: string[]) => Promise<string | undefined>, provider = "faux", keepRecentTokens = 1) {
 	const home = mkdtempSync(join(tmpdir(), "pi-cache-guard-session-"));
 	const previous = { PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR, XDG_STATE_HOME: process.env.XDG_STATE_HOME };
 	process.env.PI_CODING_AGENT_DIR = process.env.XDG_STATE_HOME = home;
@@ -21,11 +21,14 @@ async function guardedSession(t: TestContext, select: (title: string, signal?: A
 		rmSync(home, { recursive: true, force: true });
 	});
 	writeFileSync(join(home, "pi-cache-guard.json"), JSON.stringify({ models: [`${provider}/a`], thresholdTokens: 1, fallback: [`${provider}/b`] }));
-	writeFileSync(join(home, "settings.json"), JSON.stringify({ compaction: { keepRecentTokens: 1 } }));
+	writeFileSync(join(home, "settings.json"), JSON.stringify({ compaction: { keepRecentTokens } }));
 
 	const faux = fauxProvider({ provider, models: [{ id: "a" }, { id: "b" }] });
 	const requests: string[] = [];
-	faux.setResponses(Array.from({ length: 5 }, () => (context: unknown, _options: unknown, _state: unknown, model: { id: string }) => {
+	faux.setResponses(Array.from({ length: 10 }, () => async (context: unknown, options: any, _state: unknown, model: any) => {
+		// Like real providers, so that the guard can stop a request here.
+		await options?.onPayload?.(context, model);
+		options?.signal?.throwIfAborted();
 		requests.push(`${model.id} ${JSON.stringify(context)}`);
 		return fauxAssistantMessage("ok");
 	}));
@@ -57,7 +60,7 @@ async function guardedSession(t: TestContext, select: (title: string, signal?: A
 	const status: { text?: string } = {};
 	const uiContext = {
 		theme: { fg: (_color: string, text: string) => text }, setStatus: (_key: string, text?: string) => { status.text = text; },
-		select: (title: string, _options: string[], options?: { signal?: AbortSignal }) => select(title, options?.signal),
+		select: (title: string, choices: string[], options?: { signal?: AbortSignal }) => select(title, options?.signal, choices),
 		notify: (text: string) => { notices.push(text); }, getEditorText: () => editor.text, setEditorText: (text: string) => { editor.text = text; },
 	};
 	await session.bindExtensions({
@@ -185,6 +188,45 @@ test("a changed prompt section is asked about before the first request of claude
 		assert.match(logged, /"asked","reason":"prompt section changed: guidance"/);
 		assert.doesNotMatch(logged, /(old|new) words/);
 	}
+});
+
+test("a run that has started is compacted first and then sends the same messages", async (t) => {
+	const offers: boolean[] = [];
+	let section = "old words", duringQuestion = () => {}, duringCompaction = () => {}, cancel = false;
+	const { api, session, requests, settled, kept, alert, notices } = await guardedSession(t, async (_title, _signal, options) => {
+		offers.push(options!.includes("Compact and send"));
+		duringQuestion();
+		return offers.at(-1) ? "Compact and send" : "Cancel";
+	}, "claude-bridge", 8);
+	api.on("before_agent_start", ({ systemPromptOptions }) => { systemPromptOptions.sections.guidance = section; });
+	api.on("session_before_compact", () => { duringCompaction(); return { cancel }; });
+	await settled(() => api.sendMessage({ customType: "watcher", content: "earlier", display: true, details: { cacheMissDecided: true } }, { triggerTurn: true }));
+
+	section = "new words";
+	duringQuestion = () => alert("alert one");
+	duringCompaction = () => alert("alert two", "followUp");
+	await settled(() => session.prompt("typed prompt"));
+	// The summary, the prompt with the first alert, then the second alert.
+	assert.deepEqual([offers, requests.length], [[true], 4]);
+	assert.match(requests[2], /conversation history before this point was compacted.*typed prompt.*alert one/);
+	assert.doesNotMatch(requests[2], /alert two|too long/);
+	assert.match(requests[3], /alert two/);
+	assert.deepEqual(["typed prompt", "alert one", "alert two"].map(kept), [1, 1, 1]);
+	assert.match(notices.join(), /because the cache is lost/);
+
+	// A cancelled compaction sends nothing. Pi then recovers again only after a user message, so it is not offered
+	// before; nor for a prompt so long that Pi would summarize it too.
+	duringQuestion = duringCompaction = () => {};
+	cancel = true;
+	section = "other words";
+	await settled(() => alert("alert three"));
+	await settled(() => alert("alert four"));
+	await settled(() => session.prompt("last prompt"));
+	const last = notices.at(-1)!;
+	await settled(() => session.prompt("long prompt ".repeat(10)));
+	assert.deepEqual([offers, requests.length], [[true, true, false, true, false], 4]);
+	assert.deepEqual(["alert three", "alert four", "last prompt"].map(kept), [1, 1, 1]);
+	assert.match(last, /compaction cancelled; message not sent/);
 });
 
 test("a run whose sender already decided about the cache miss starts without a question, the next one does not", async (t) => {
