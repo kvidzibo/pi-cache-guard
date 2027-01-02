@@ -1,14 +1,27 @@
 import { setImmediate } from "node:timers/promises";
 import { type ExtensionAPI, type ExtensionContext, findCutPoint, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { VIRTUAL_MODEL_API } from "./predict.ts";
+
+const settings = (pi: ExtensionAPI) => SettingsManager.inMemory({ compaction: pi.getSettings().compaction });
 
 /** Whether Pi would find anything to summarize: messages older than the recent history it always keeps. */
 export function canCompact(pi: ExtensionAPI, ctx: ExtensionContext): boolean {
 	if (ctx.sessionManager.getLeafEntry()?.type === "compaction") return false;
-	const keep = SettingsManager.inMemory({ compaction: pi.getSettings().compaction }).getCompactionKeepRecentTokens(ctx.model);
+	const keep = settings(pi).getCompactionKeepRecentTokens(ctx.model);
 	const history = ctx.sessionManager.buildSessionProjection().entries.flatMap(({ sourceEntry, messages }) =>
 		sourceEntry.type === "compaction" ? [] : messages.map((message) => ({ ...sourceEntry, type: "message" as const, message })));
 	const { firstKeptEntryIndex } = findCutPoint(history, 0, history.length, keep);
 	return history.slice(0, firstKeptEntryIndex).some((entry) => entry.message.role !== "system");
+}
+
+/**
+ * Whether Pi compacts and retries the same prompt when its request fails as too long. It does not recognize the failure
+ * on a virtual model, whose own name is on a request that failed before it was routed. It summarizes a prompt that alone
+ * fills the recent history it keeps.
+ */
+export function recoversFromOverflow(pi: ExtensionAPI, ctx: ExtensionContext, promptTokens: number): boolean {
+	const compaction = settings(pi).getCompactionSettings(ctx.model);
+	return compaction.enabled && ctx.model?.api !== VIRTUAL_MODEL_API && promptTokens < compaction.keepRecentTokens;
 }
 
 /** Compacts while a prompt waits in its input handler, and keeps prompts typed meanwhile behind it. */

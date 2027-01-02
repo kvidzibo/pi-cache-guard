@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.0
+
+- "Compact and send" is also offered once a run has started: when a system prompt section changed, or when another extension started the run. Pi compacts, then sends the same messages.
+- A failed reply that Pi dropped from the context no longer counts as an edit to earlier context.
+
 ## 0.10.0
 
 - An extension that already decided about a cache miss can start a run without a question: `details: { cacheMissDecided: true }` on the message that starts it.

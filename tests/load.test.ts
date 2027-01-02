@@ -183,6 +183,8 @@ test("manifest loads through Pi and the input gate asks before a predicted cache
 	history = ["older history ".repeat(10), "recent history ".repeat(10)];
 	canSwitch = true;
 	switched.length = 0;
+	// Compacting a started run relies on Pi's automatic compaction.
+	result.runtime.getSettings = () => ({ compaction: { enabled: false, keepRecentTokens: 10 } });
 	assert.equal(await start((options) => options[0], alert), false);
 	assert.match(dialogs.at(-1)!.title, /idle for 12m, cache lifetime 5m\nstarted by field-watcher$/);
 	assert.deepEqual(dialogs.at(-1)!.options, ["Send anyway", "Switch to anthropic/claude-opus-5-5 and send", "Cancel"]);

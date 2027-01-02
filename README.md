@@ -105,8 +105,16 @@ When another extension started the run, the confirmation says so, with the type
 of its message if it has one, and the run waits for your answer. "Cancel" and Escape then stop the run before its first
 request, shown as an error in the transcript. The message and any that arrived meanwhile stay in the transcript, so you
 can continue from them later. A running compaction is not affected.
-"Compact and send" is not offered, because compacting would stop the run:
-cancel, run `/compact` and tell Pi to continue instead.
+
+"Compact and send" works differently once a run has started. The guard fails its
+first request with an error that reads like a context overflow, so that Pi
+compacts and sends the same messages itself. Pi therefore calls it a context
+overflow; a notice gives the real reason. If compaction fails or you cancel it,
+nothing is sent and the messages stay in the transcript. The choice is missing
+when Pi would not recover this way: automatic compaction is off, a compaction is
+already running, the last recovery failed and no message of yours or response
+followed, a virtual model is selected, or the message alone is larger than the
+recent history Pi keeps, so that it would be summarized too.
 
 An extension that already weighed a cache miss can start its run without a
 question, by saying so in the details of the message:
@@ -121,8 +129,8 @@ pi.sendMessage(
 This counts for that run only, also for changed prompt sections, and is logged.
 
 Pi finds changed prompt sections only once a run has started, so that question
-works the same way for your own prompts: "Compact and send" is not offered, and
-"Cancel" keeps the prompt in the transcript instead of the editor.
+works the same way for your own prompts: "Cancel" keeps the prompt in the
+transcript instead of the editor.
 
 Questions appear one at a time. If another extension starts a run while you
 answer for your own prompt, "Send anyway" covers both and queues the prompt into
@@ -228,8 +236,8 @@ below).
   pi-claude-bridge, changes to the system prompt or the thinking level; a
   provider answering with a different model without Pi knowing it as a
   fallback; and provider-side eviction before the lifetime ends.
-- Cancelling a run that another extension started makes its request fail while Pi
-  prepares it. Another extension that replaces the whole message list in
+- Cancelling a run that has started, or compacting it first, makes its request
+  fail while Pi prepares it. Another extension that replaces the whole message list in
   `context_with_system` without reading it undoes that. The guard then aborts
   the run, which drops queued messages, but only if the provider exposes
   `before_provider_request`.

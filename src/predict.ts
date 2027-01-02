@@ -3,6 +3,9 @@ import { cutOff, KEEPS_PROMPT, queryStart } from "./explain.ts";
 /** The parts of a Pi session entry the prediction reads. */
 export interface BranchEntry {
 	type: string;
+	id?: string;
+	/** Context edits: the entry they replace or remove. */
+	targetId?: string;
 	timestamp?: string;
 	/** Usage entries: Pi records each cache refresh as `cache_warm`, with the model it refreshed. */
 	kind?: string;
@@ -36,12 +39,12 @@ export function predictMiss(
 ): string | undefined {
 	for (let index = branch.length - 1; index >= 0; index--) {
 		const entry = branch[index];
-		// Rewrites the prefix that the last request cached. So does a compaction, but Pi then reports no context size
-		// until the next response, so the caller does not ask.
-		if (entry.type === "context_edit") return "earlier context was edited";
 		const message = entry.type === "message" ? entry.message : undefined;
 		// A failed request may never have reached the cache; rely on the last one that completed.
 		if (message?.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted") continue;
+		// Rewrites the prefix that the last request cached, unless Pi only dropped a failed reply that came later. So
+		// does a compaction, but Pi then reports no context size until the next response, so the caller does not ask.
+		if (branch.slice(index).some((edit) => edit.type === "context_edit" && branch.findIndex(({ id }) => id === edit.targetId) <= index)) return "earlier context was edited";
 		// A virtual model stays selected while another model answers, so compare it with the selection recorded before
 		// the response. Pi does not record every selection of a physical model, such as one given on resume; the
 		// response itself names it.
