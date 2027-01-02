@@ -1,8 +1,8 @@
 import { setImmediate } from "node:timers/promises";
 import { getPromptCacheTtlMs } from "@earendil-works/pi-ai";
-import { estimateTokens, getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
-import { canCompact, createCompactor, recoversFromOverflow } from "./src/compact.ts";
+import { canCompact, createCompactor, keepUnsent, recoversFromOverflow } from "./src/compact.ts";
 import { type Config, formatTokens, loadConfig, modelKey, splitModelKey } from "./src/config.ts";
 import { registerDebug } from "./src/debug.ts";
 import { type CacheMiss, changedSections, explainCacheMiss, KEEPS_PROMPT } from "./src/explain.ts";
@@ -42,12 +42,12 @@ export default function (pi: ExtensionAPI) {
 	let uncheckedPrompt = false;
 	/** What started the run that is about to begin, when that was an extension. */
 	let starting: string | undefined;
-	/** Estimated size of the message that started the last run. */
-	let promptTokens = 0;
 	/** The sender of the message that started the last run decided about a cache miss. */
 	let decided = false;
 	/** None of the current run's requests may be sent: the user cancelled it, or Pi has to compact first. */
 	let stopped: "cancelled" | "compact" | undefined;
+	/** The last entry ahead of the messages of a run that Pi has to compact first. */
+	let beforeRun: string | null = null;
 	/** Pi is compacting, for any reason. */
 	let compacting = false;
 	/** Pi's recovery from an overflow failed. It tries again only after a user message or a response. */
@@ -131,7 +131,7 @@ export default function (pi: ExtensionAPI) {
 		log(ctx, "asked", { reason, ...inputs });
 		const choice = await ctx.ui.select(
 			visible(`Cache guard: this request is likely to miss the prompt cache\n${current} · ${formatTokens(tokens)} tokens of context · ${reason}${startedBy ? `\nstarted by ${startedBy}` : ""}`),
-			[...((!running || (!compacting && !recoveryFailed && recoversFromOverflow(pi, ctx, promptTokens))) && canCompact(pi, ctx) ? [COMPACT] : []), SEND, ...switches.keys(), CANCEL],
+			[...((!running || (!compacting && !recoveryFailed && recoversFromOverflow(pi, ctx))) && canCompact(pi, ctx) ? [COMPACT] : []), SEND, ...switches.keys(), CANCEL],
 			{ blockedKind: "permission", signal: ctx.signal },
 		);
 		log(ctx, "answered", { choice: choice ?? "dismissed", idle: ctx.isIdle() });
@@ -144,6 +144,8 @@ export default function (pi: ExtensionAPI) {
 		// ctx.compact() would abort a run that is already starting; let Pi do it, as after a context overflow.
 		if (choice === COMPACT && running) {
 			stopped = "compact";
+			// Pi records each message only after its handlers.
+			beforeRun = ctx.sessionManager.getLeafId();
 			ctx.ui.notify("pi-cache-guard: compacting because the cache is lost, not because the context is full; your message is sent afterwards", "info");
 			return true;
 		}
@@ -218,8 +220,6 @@ export default function (pi: ExtensionAPI) {
 		sectionsUnchecked = true;
 		starting = event.messageType === "custom" ? event.message.customType : uncheckedPrompt ? "an extension prompt" : undefined;
 		decided = event.messageType === "custom" && senderDecided(event.message.details);
-		promptTokens = estimateTokens(event.messageType === "custom" ? event.message
-			: { role: "user", content: [{ type: "text", text: event.prompt }, ...event.images ?? []], timestamp: Date.now() });
 		if (event.messageType === "user") uncheckedPrompt = recoveryFailed = false;
 	});
 	// Asked only here because the run now has an abort signal, which closes the question when Pi exits.
@@ -269,8 +269,9 @@ export default function (pi: ExtensionAPI) {
 		log(ctx, result, details);
 		ctx.ui.notify(`pi-cache-guard: ${result}; message not sent, it stays in the transcript`, aborted ? "warning" : "error");
 	}
-	pi.on("session_before_compact", () => {
+	pi.on("session_before_compact", (event, ctx) => {
 		compacting = true;
+		if (stopped === "compact" && keepUnsent(ctx, event, beforeRun)) log(ctx, "unsent messages kept out of the summary");
 	});
 	pi.on("session_compact", (_event, ctx) => {
 		compacting = false;

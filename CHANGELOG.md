@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.1
+
+- "Compact and send" in a run that has started no longer summarizes the message that started it when large messages arrive while the question is open. It is now also offered when that message is itself larger than the recent history Pi keeps.
+
 ## 0.11.0
 
 - "Compact and send" is also offered once a run has started: when a system prompt section changed, or when another extension started the run. Pi compacts, then sends the same messages.

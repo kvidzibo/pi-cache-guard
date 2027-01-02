@@ -110,11 +110,11 @@ can continue from them later. A running compaction is not affected.
 first request with an error that reads like a context overflow, so that Pi
 compacts and sends the same messages itself. Pi therefore calls it a context
 overflow; a notice gives the real reason. If compaction fails or you cancel it,
-nothing is sent and the messages stay in the transcript. The choice is missing
-when Pi would not recover this way: automatic compaction is off, a compaction is
-already running, the last recovery failed and no message of yours or response
-followed, a virtual model is selected, or the message alone is larger than the
-recent history Pi keeps, so that it would be summarized too.
+nothing is sent and the messages stay in the transcript. The message that started
+the run and any sent along with it are never summarized, however large they are.
+The choice is missing when Pi would not recover this way: automatic compaction is
+off, a compaction is already running, the last recovery failed and no message of
+yours or response followed, or a virtual model is selected.
 
 An extension that already weighed a cache miss can start its run without a
 question, by saying so in the details of the message:
