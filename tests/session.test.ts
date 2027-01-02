@@ -230,9 +230,9 @@ test("a run that has started is compacted first and then sends the same messages
 for (const [name, prompt, queued] of [["a large message queued meanwhile", "short prompt", "long alert ".repeat(10)], ["a long prompt", "long prompt ".repeat(10), ""]]) {
 	test(`compacting a run that has started summarizes only what came before it, despite ${name}`, async (t) => {
 		let choice = "Cancel";
-		const { api, requests, settled, alert } = await guardedSession(t, async () => {
+		const { api, requests, settled, alert } = await guardedSession(t, async (_title, _signal, options) => {
 			if (queued && choice !== "Cancel") alert(queued);
-			return choice;
+			return options!.find((option) => option === choice);
 		}, "faux", 8);
 		await settled(() => alert("earlier message ".repeat(3)));
 		choice = "Compact and send";
