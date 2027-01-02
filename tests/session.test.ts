@@ -215,19 +215,37 @@ test("a run that has started is compacted first and then sends the same messages
 	assert.match(notices.join(), /because the cache is lost/);
 
 	// A cancelled compaction sends nothing. Pi then recovers again only after a user message, so it is not offered
-	// before; nor for a prompt so long that Pi would summarize it too.
+	// before.
 	duringQuestion = duringCompaction = () => {};
 	cancel = true;
 	section = "other words";
 	await settled(() => alert("alert three"));
 	await settled(() => alert("alert four"));
 	await settled(() => session.prompt("last prompt"));
-	const last = notices.at(-1)!;
-	await settled(() => session.prompt("long prompt ".repeat(10)));
-	assert.deepEqual([offers, requests.length], [[true, true, false, true, false], 4]);
+	assert.deepEqual([offers, requests.length], [[true, true, false, true], 4]);
 	assert.deepEqual(["alert three", "alert four", "last prompt"].map(kept), [1, 1, 1]);
-	assert.match(last, /compaction cancelled; message not sent/);
+	assert.match(notices.at(-1)!, /compaction cancelled; message not sent/);
 });
+
+for (const [name, prompt, queued] of [["a large message queued meanwhile", "short prompt", "long alert ".repeat(10)], ["a long prompt", "long prompt ".repeat(10), ""]]) {
+	test(`compacting a run that has started summarizes only what came before it, despite ${name}`, async (t) => {
+		let choice = "Cancel";
+		const { api, requests, settled, alert } = await guardedSession(t, async (_title, _signal, options) => {
+			if (queued && choice !== "Cancel") alert(queued);
+			return options!.find((option) => option === choice);
+		}, "faux", 8);
+		await settled(() => alert("earlier message ".repeat(3)));
+		choice = "Compact and send";
+		await settled(() => api.sendUserMessage(prompt));
+		const [summary, request] = requests;
+		assert.equal(requests.length, 2);
+		assert.match(summary, /earlier message/);
+		for (const text of [prompt, queued].filter(Boolean)) {
+			assert.ok(!summary.includes(text), "summarized");
+			assert.ok(request.includes(text), "not sent word for word");
+		}
+	});
+}
 
 test("after a cancelled compaction, compacting is offered again for a prompt but not for an alert", async (t) => {
 	const offers: boolean[] = [];

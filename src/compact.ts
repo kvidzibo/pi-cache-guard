@@ -1,5 +1,5 @@
 import { setImmediate } from "node:timers/promises";
-import { type ExtensionAPI, type ExtensionContext, findCutPoint, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext, findCutPoint, type SessionBeforeCompactEvent, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { VIRTUAL_MODEL_API } from "./predict.ts";
 
 const settings = (pi: ExtensionAPI) => SettingsManager.inMemory({ compaction: pi.getSettings().compaction });
@@ -16,12 +16,31 @@ export function canCompact(pi: ExtensionAPI, ctx: ExtensionContext): boolean {
 
 /**
  * Whether Pi compacts and retries the same prompt when its request fails as too long. It does not recognize the failure
- * on a virtual model, whose own name is on a request that failed before it was routed. It summarizes a prompt that alone
- * fills the recent history it keeps.
+ * on a virtual model, whose own name is on a request that failed before it was routed.
  */
-export function recoversFromOverflow(pi: ExtensionAPI, ctx: ExtensionContext, promptTokens: number): boolean {
-	const compaction = settings(pi).getCompactionSettings(ctx.model);
-	return compaction.enabled && ctx.model?.api !== VIRTUAL_MODEL_API && promptTokens < compaction.keepRecentTokens;
+export function recoversFromOverflow(pi: ExtensionAPI, ctx: ExtensionContext): boolean {
+	return settings(pi).getCompactionEnabled() && ctx.model?.api !== VIRTUAL_MODEL_API;
+}
+
+/**
+ * Keeps the messages of a run that has not sent a request yet out of the summary, however large they are: Pi would keep
+ * only the newest ones that fit its recent history. Pi summarizes what `preparation` holds after the handlers ran.
+ * `before` is the last entry ahead of the run. Returns whether anything had to change.
+ */
+export function keepUnsent(ctx: ExtensionContext, { preparation, branchEntries }: SessionBeforeCompactEvent, before: string | null): boolean {
+	const first = branchEntries.slice(branchEntries.findIndex((entry) => entry.id === before) + 1)
+		.find((entry) => entry.type === "custom_message" || (entry.type === "message" && entry.message.role !== "system"));
+	const position = (id?: string) => branchEntries.findIndex((entry) => entry.id === id);
+	if (!first || position(preparation.firstKeptEntryId) <= position(first.id)) return false;
+	const history = ctx.sessionManager.buildSessionProjection().entries;
+	Object.assign(preparation, {
+		firstKeptEntryId: first.id,
+		messagesToSummarize: history.slice(0, history.findIndex(({ sourceEntry }) => sourceEntry.id === first.id))
+			.flatMap(({ sourceEntry, messages }) => sourceEntry.type === "compaction" ? [] : messages.filter((message) => message.role !== "system")),
+		turnPrefixMessages: [],
+		isSplitTurn: false,
+	});
+	return true;
 }
 
 /** Compacts while a prompt waits in its input handler, and keeps prompts typed meanwhile behind it. */
